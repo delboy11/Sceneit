@@ -6,7 +6,7 @@
 
 - 영상 읽기·자르기·HDR 변환·흐린 배경·자막·렌더를 전부 `filmcraft-cli` 한 실행 파일로 합니다. Node, 크롬, ffmpeg가 필요 없습니다.
 - 결과는 FilmCraft 프로젝트(`work/<이름>/edit.fcproj`)이고, 채팅 화면 왼쪽에 FilmCraft 편집기(웹 버전)가 그대로 떠서 손으로 다듬을 수 있습니다.
-- 자막은 꾸미지 않습니다. 흰 글씨 + 검은 테두리, 아래 가운데, 한 가지 크기. Claude는 문구와 시간만 정합니다.
+- 자막은 꾸미지 않습니다. 나눔고딕 Bold 흰 글씨 + 검은 테두리, 아래 가운데, 한 가지 크기. Claude는 문구와 시간만 정합니다.
 
 ## 준비 (macOS)
 
@@ -76,5 +76,8 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 ## 알아 둘 점
 
 - FilmCraft는 아직 알파(0.19)입니다. 버전을 올릴 땐 `scripts/get_filmcraft.py`의 `VERSION`·`SHA256`을 함께 바꾸고 한 번 끝까지 돌려 보세요.
-- 자막 폰트는 macOS 기본 `Apple SD Gothic Neo` ExtraBold입니다. 폰트 이름은 `bin/filmcraft-cli exec fonts.list` 결과와 정확히 같아야 하고, 틀리면 경고 없이 다른 폰트로 그려집니다.
+- 자막 폰트는 `sceneit_fc/assets/fonts/NanumGothic-Bold.ttf`(SIL OFL 1.1, `OFL-NanumGothic.txt`)입니다.
+  웹 FilmCraft에는 한글 폰트가 없어서(그대로 두면 자막이 네모로 나옴), 편집 화면을 열 때 이 폰트를 넣은 그래픽 템플릿(`/api/fonts.fcgt`)을 한 번 적용해 등록합니다.
+  서버 CLI는 `$HOME/Library/Fonts`를 읽으므로, CLI를 띄울 때만 HOME을 `work/.filmcraft/home`으로 바꿔 시스템에 설치하지 않고 씁니다.
+  폰트 이름은 `fonts.list` 결과와 정확히 같아야 하고, 틀리면 경고 없이 다른 폰트로 그려집니다.
 - 아이폰 HDR 원본도 그대로 읽습니다(SDR로 자동 변환). 렌더는 GPU를 쓰며, HDR 원본 20초 영상 기준 미리보기 약 20초, 최종 약 50초 걸립니다.

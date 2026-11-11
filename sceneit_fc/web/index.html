@@ -355,6 +355,11 @@ async function fcLoad() {
       await pull(`/api/projects/${enc(name)}/source/${i}`, videos[i]);
       if (proxies[i]) await pull(`/api/projects/${enc(name)}/proxy/${i}`, proxies[i]);
     }
+    // 웹 FilmCraft에는 한글 폰트가 없어서 자막이 네모로 나온다. 폰트를 넣은 템플릿을 한 번 적용해 등록한다.
+    fcNote("자막 폰트 넣는 중");
+    const ft = await fw.importUrl("/api/fonts.fcgt", "sceneit-fonts.fcgt");
+    await fw.execute("file.newSequence", { name: "fonts", width: 1080, height: 1920, fps: 30 });
+    await fw.execute("graphics.template.apply", { template: ft.paths[0] });
     const res = await fetch(`/api/projects/${enc(name)}/fcproj?t=${Date.now()}`);
     if (!res.ok) throw new Error(`프로젝트를 못 받았어요 (${res.status})`);
     const doc = await res.json();

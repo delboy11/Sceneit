@@ -1,5 +1,6 @@
 # FilmCraft 헤드리스 CLI(filmcraft-cli) 호출. 영상 읽기·자르기·자막·렌더를 전부 여기로 한다(ffmpeg 없음).
 # 명령 목록: bin/filmcraft-cli commands / describe <id>
+import base64
 import json
 import os
 import shutil
@@ -11,6 +12,38 @@ ROOT = Path(__file__).resolve().parent.parent
 TICKS = 254_016_000_000  # FilmCraft 시간 단위: 1초 = 이 만큼의 tick
 DATA = ROOT / "work" / ".filmcraft"  # 사용자 FilmCraft 설정과 섞이지 않게 따로 둔다
 APP_ID = "ai.storyteller.filmcraft"
+FONTS = ROOT / "sceneit_fc" / "assets" / "fonts"  # 자막 폰트(OFL). 서버 CLI와 웹 편집 화면이 같은 폰트를 쓴다
+# CLI는 $HOME/Library/Fonts 도 폰트 폴더로 읽는다. CLI를 띄울 때만 HOME을 여기로 바꿔 시스템에 설치하지 않고 쓴다.
+FONT_HOME = DATA / "home"
+
+
+def font_env():
+    lib = FONT_HOME / "Library" / "Fonts"
+    lib.mkdir(parents=True, exist_ok=True)
+    for f in FONTS.glob("*.[ot]tf"):
+        dst = lib / f.name
+        if not dst.exists():
+            shutil.copyfile(f, dst)
+    return {**os.environ, "HOME": str(FONT_HOME)}
+
+
+def font_template():
+    """웹 FilmCraft에는 한글 폰트가 없다. 폰트를 넣은 그래픽 템플릿(.fcgt)을 적용하면 그 폰트가 등록되므로,
+    편집 화면이 열릴 때 이 템플릿을 한 번 적용한다."""
+    out = DATA / "sceneit-fonts.fcgt"
+    files = sorted(FONTS.glob("*.[ot]tf"))
+    if out.exists() and all(out.stat().st_mtime >= f.stat().st_mtime for f in files):
+        return out
+    t = json.loads((ROOT / "sceneit_fc" / "assets" / "font-template.json").read_text(encoding="utf-8"))
+    t["resources"] = {
+        "fonts": [
+            {"family": f.stem.split("-")[0], "style": f.stem.split("-")[-1], "license": "OFL-1.1", "file": f.name, "data": base64.b64encode(f.read_bytes()).decode()}
+            for f in files
+        ]
+    }
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
+    return out
 
 
 def binary():
@@ -43,7 +76,7 @@ def _cmd(args, project=None, save=False, save_as=None):
 
 
 def call(args, **kw):
-    r = subprocess.run(_cmd(args, **kw), capture_output=True, text=True)
+    r = subprocess.run(_cmd(args, **kw), capture_output=True, text=True, env=font_env())
     if r.returncode:
         raise RuntimeError(f"filmcraft-cli {args[0]} 실패: {(r.stderr or r.stdout).strip()[-800:]}")
     return r.stdout
@@ -55,7 +88,7 @@ def run(steps, **kw):
         for cid, params in steps:
             f.write(json.dumps({"id": cid, "params": params}, ensure_ascii=False) + "\n")
     try:
-        r = subprocess.run(_cmd(["run", f.name], **kw), capture_output=True, text=True)
+        r = subprocess.run(_cmd(["run", f.name], **kw), capture_output=True, text=True, env=font_env())
     finally:
         os.unlink(f.name)
     lines = [json.loads(x) for x in r.stdout.splitlines() if x.startswith("{")]

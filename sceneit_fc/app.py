@@ -341,6 +341,11 @@ def source(name: str, i: int):
     return FileResponse(videos[i])
 
 
+@app.get("/api/fonts.fcgt")
+def fonts_template():
+    return FileResponse(fc.font_template(), media_type="application/json")
+
+
 @app.get("/api/projects/{name}/proxy/{i}")
 def proxy_file(name: str, i: int):
     paths = run.proxy_paths(cfg_of(name))

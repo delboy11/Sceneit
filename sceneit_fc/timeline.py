@@ -11,8 +11,8 @@ W, H, FPS = 1080, 1920, 30
 BLUR = 80
 
 CAPTION = {
-    "font": "Apple SD Gothic Neo",
-    "fontStyle": "ExtraBold",
+    "font": "NanumGothic",  # sceneit_fc/assets/fonts (웹 편집 화면에도 같은 폰트를 넣는다)
+    "fontStyle": "Bold",
     "size": 72,
     "color": "#ffffff",
     "background": False,
