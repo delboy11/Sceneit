@@ -65,7 +65,7 @@ def fit_margin(video):
     return round(max(0.03, 1 - bottom - 0.058 - 0.13 - 0.02), 3)
 
 
-def build(project, videos, cuts, layout, subs=None, caption=None):
+def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None):
     """프로젝트 파일을 새로 만든다. 완성본 길이(초)를 돌려준다."""
     project = Path(project)
     project.unlink(missing_ok=True)
@@ -103,9 +103,18 @@ def build(project, videos, cuts, layout, subs=None, caption=None):
             steps.append(("effects.setParam", {"clip": clip, "effect": "gaussian_blur", "param": "blurriness", "value": BLUR}))
             steps.append(("effects.setParam", {"clip": clip, "effect": "gaussian_blur", "param": "repeat_edge", "value": True}))
     fc.run(steps, project=project, save=True)
+    attach_proxies(project, proxies)
     if subs:
         set_captions(project, subs, videos[0] if fit else None, caption)
     return frame / FPS
+
+
+def attach_proxies(project, proxies):
+    """proxies[i]: 원본 i(item i+1)의 프록시 경로 또는 None."""
+    pairs = [(i + 1, str(p)) for i, p in enumerate(proxies or []) if p and Path(p).exists()]
+    if pairs:
+        fc.run([("media.attachProxies", {"items": [i for i, _ in pairs], "paths": [p for _, p in pairs], "force": True}), ("media.toggleProxies", {"enabled": True})], project=project, save=True)
+    return len(pairs)
 
 
 def duration(project):

@@ -113,6 +113,32 @@ def video_frames(video, out_dir, width=360):
         (tmp.parent / f".{tmp.name}.lock").unlink(missing_ok=True)
 
 
+def make_proxy(video, out, scale=0.25):
+    """편집 화면용 가벼운 사본(H.264 SDR, ¼ 크기). 웹 FilmCraft는 스레드가 하나라 HDR 원본을 그대로 쓰면 UI가 버벅인다.
+    프로젝트에 프록시로 붙여도 렌더는 원본으로 한다."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".fcproj")
+    run(
+        [
+            ("file.newProject", {"name": "proxy"}),
+            ("file.import", {"paths": [str(video)]}),
+            ("file.newSequenceFromClip", {"items": [1]}),
+        ],
+        save_as=tmp,
+    )
+    part = out.with_name(out.stem + ".part.mp4")
+    try:
+        settings = {"bitrateMode": "crf", "crf": 26}
+        call(["export", part, "--format", "h264", "--scale", scale, "--gpu-rendering", "auto", "--settings", json.dumps(settings)], project=tmp)
+        part.rename(out)
+    finally:
+        part.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+        (tmp.parent / f".{tmp.name}.lock").unlink(missing_ok=True)
+    return out
+
+
 def export_video(project, out, preview=False):
     # file.exportMedia에는 GPU 렌더 옵션이 없어서 export 하위 명령을 쓴다(GPU가 CPU보다 3배쯤 빠르다).
     settings = {"burnCaptions": True, "bitrateMode": "crf", "crf": 28 if preview else 18}

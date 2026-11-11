@@ -92,6 +92,7 @@ a { color: var(--accent); }
       <button class="btn" id="newBtn" type="button">+ 새 프로젝트</button>
       <span class="spacer"></span>
       <span class="status"><span class="dot" id="sdot"></span><span id="stext">FilmCraft</span></span>
+      <button class="btn" id="proxyfc" type="button" hidden title="HDR 원본 대신 가벼운 사본으로 재생해 편집 화면 렉을 줄여요">편집 화면 가볍게</button>
       <button class="btn" id="savefc" type="button" hidden>편집 저장</button>
     </div>
     <div class="view">
@@ -283,6 +284,7 @@ function draw() {
 function view() {
   const web = st.fc_web && st.ready.cut && st.rev > 0;
   $("savefc").hidden = !web;
+  $("proxyfc").hidden = !web || st.busy || !(st.proxies || []).some((p) => !p);
   $("savefc").disabled = st.busy;
   $("savefc").textContent = fcDirty ? "편집 저장 ●" : "편집 저장";
   $("pill").hidden = !(st.busy && st.rev > 0);
@@ -338,28 +340,37 @@ function fcEnsure() {
 }
 
 async function fcLoad() {
-  const key = fcKey, name = cur, videos = st.videos || [];
+  const key = fcKey, name = cur, videos = st.videos || [], proxies = st.proxies || [];
   try {
     const fw = fcWin().filmcraft;
     const paths = {};
+    const pull = async (url, fname) => {
+      const r = await fw.importUrl(url, fname);
+      if (r.errors && r.errors.length) throw new Error(JSON.stringify(r.errors[0]));
+      paths[fname] = r.paths[0];
+    };
     for (let i = 0; i < videos.length; i++) {
       fcNote(`원본 불러오는 중 ${i + 1}/${videos.length}`);
-      const r = await fw.importUrl(`/api/projects/${enc(name)}/source/${i}`, videos[i]);
-      if (r.errors && r.errors.length) throw new Error(JSON.stringify(r.errors[0]));
-      paths[videos[i]] = r.paths[0];
+      // 원본도 넣어 둬야 '미디어 없음' 없이 열리고, 재생은 붙어 있는 프록시로 한다
+      await pull(`/api/projects/${enc(name)}/source/${i}`, videos[i]);
+      if (proxies[i]) await pull(`/api/projects/${enc(name)}/proxy/${i}`, proxies[i]);
     }
     const res = await fetch(`/api/projects/${enc(name)}/fcproj?t=${Date.now()}`);
     if (!res.ok) throw new Error(`프로젝트를 못 받았어요 (${res.status})`);
     const doc = await res.json();
     // 프로젝트에 적힌 원본 경로(서버 경로)를 브라우저 안 경로로 바꾼다
     for (const it of Object.values(doc.project.items || {})) {
-      const f = it.kind && it.kind.Media && it.kind.Media.media && it.kind.Media.media.File;
-      if (f && paths[f.path.split("/").pop()]) f.path = paths[f.path.split("/").pop()];
+      const m = it.kind && it.kind.Media;
+      if (!m) continue;
+      for (const f of [m.media && m.media.File, m.proxy && m.proxy.File]) {
+        if (f && paths[f.path.split("/").pop()]) f.path = paths[f.path.split("/").pop()];
+      }
     }
     if (key !== fcKey) return;
     // File은 iframe 쪽 것으로 만들어야 FilmCraft가 파일로 알아본다
     const r = await fw.openProject(new (fcWin().File)([JSON.stringify(doc)], "edit.fcproj"));
     fcOpen = true;
+    if (proxies.some(Boolean)) await fw.execute("media.toggleProxies", { enabled: true }).catch(() => {});
     fcNote(r && r.missingMedia ? `원본 ${r.missingMedia}개를 찾지 못했어요` : "");
   } catch (e) {
     if (key === fcKey) fcNote("FilmCraft에 열지 못했어요: " + e.message);
@@ -396,6 +407,8 @@ window.addEventListener("message", (e) => {
 });
 
 window.addEventListener("beforeunload", (e) => { if (fcDirty) e.preventDefault(); });
+
+$("proxyfc").onclick = () => { if (cur && !unsaved()) { $("proxyfc").hidden = true; act("proxy"); } };
 
 $("savefc").onclick = async () => {
   if (!fcOpen) return;

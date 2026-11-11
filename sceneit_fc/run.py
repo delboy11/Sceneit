@@ -148,13 +148,28 @@ def cmd_build(cfg, with_subs=True):
     """FilmCraft 프로젝트를 plan.json(+ subs.json)으로 새로 만든다."""
     plan = read_json(cfg, "plan.json")
     subs = (read_json(cfg, "subs.json") or {}).get("subs") if with_subs else None
-    duration = timeline.build(project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"))
+    duration = timeline.build(project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"), proxy_paths(cfg))
     cfg["duration"] = duration
     cfg.pop("manual", None)  # 새로 만들었으니 편집 화면에서 손댄 내용은 없다
     if not with_subs:
         cfg.get("session", {}).pop("subs", None)  # 컷이 바뀌면 자막 대화는 새로 시작
     save(cfg)
     print(f"편집 프로젝트: {project_file(cfg)} ({duration:.1f}초, 자막 {len(subs or [])}개)")
+
+
+def proxy_paths(cfg):
+    d = wdir(cfg) / "proxy"
+    return [d / f"{i}_{Path(v).stem}_proxy.mp4" for i, v in enumerate(cfg["videos"])]
+
+
+def cmd_proxy(cfg):
+    """편집 화면용 프록시를 만들고, 편집 프로젝트가 있으면 붙인다."""
+    for v, p in zip(cfg["videos"], proxy_paths(cfg)):
+        if not p.exists():
+            fc.make_proxy(v, p)
+            print(f"프록시: {p.name}")
+    if project_file(cfg).exists():
+        timeline.attach_proxies(project_file(cfg), proxy_paths(cfg))
 
 
 def cmd_cut(cfg):
@@ -217,7 +232,7 @@ def cmd_render(cfg):
 
 
 STEPS = {"prep": cmd_prep, "plan": cmd_plan, "cut": cmd_cut, "subs": cmd_subs, "render": cmd_render}
-EXTRA = {"build": cmd_build, "captions": cmd_apply_subs, "preview": cmd_preview}
+EXTRA = {"build": cmd_build, "captions": cmd_apply_subs, "preview": cmd_preview, "proxy": cmd_proxy}
 
 
 def main():

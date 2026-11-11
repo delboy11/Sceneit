@@ -37,7 +37,12 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 - 컷을 채팅으로 다시 고르면 프로젝트를 새로 만들기 때문에 직접 고친 내용은 사라집니다.
 - 저장하지 않은 변경이 있으면 채팅·단계 버튼을 막습니다.
 
-웹 편집기는 `/filmcraft/?host=parent`로 같은 서버에서 띄우고, 원본 영상은 `/api/projects/<이름>/source/<번호>`로 넘겨 브라우저 하드웨어 디코딩(WebCodecs)으로 재생합니다.
+웹 편집기는 `/filmcraft/?host=parent`로 같은 서버에서 띄우고, 원본 영상과 프록시를 `/api/projects/<이름>/source|proxy/<번호>`로 넘깁니다.
+
+**프록시(편집용 가벼운 사본)**: 웹 FilmCraft는 스레드가 하나라서 아이폰 HDR 원본을 그대로 재생하면 디코딩이 UI까지 막아 렉이 심합니다
+(실측: 재생 중 화면 갱신 초당 8번, 표시 프레임 0). 그래서 새 프로젝트는 Claude가 컷을 고르는 동안 서버가 ¼ 크기 H.264 프록시
+(`work/<이름>/proxy/`)를 만들어 프로젝트에 붙이고, 편집 화면은 프록시로 재생합니다(실측: 초당 60번, 누락 0).
+렌더는 프록시가 붙어 있어도 원본으로 합니다. 프록시 없는 예전 프로젝트는 위의 **편집 화면 가볍게** 버튼이나 `run proxy <이름>`으로 붙입니다.
 `bin/filmcraft-web`이 없으면 왼쪽은 절반 크기 미리보기 영상으로 대신합니다.
 
 ## 명령줄
@@ -47,7 +52,7 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 ```
 
 단계별: `new` → `prep`(원본 시트) → `plan`(컷 고르기) → `cut`(타임라인) → `subs`(자막) → `render`.
-그 밖에 `build`(plan.json·subs.json으로 프로젝트 다시 만들기), `captions`(subs.json을 자막 트랙으로만 다시 넣기), `preview`(절반 크기 미리보기).
+그 밖에 `build`(plan.json·subs.json으로 프로젝트 다시 만들기), `captions`(subs.json을 자막 트랙으로만 다시 넣기), `proxy`(편집 화면용 프록시 만들어 붙이기), `preview`(절반 크기 미리보기).
 
 | 옵션 | 값 |
 |---|---|

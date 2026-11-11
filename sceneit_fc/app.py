@@ -102,12 +102,37 @@ def warn_manual(name):
         post(name, "note", "컷을 새로 고르면 편집 화면에서 직접 고친 내용은 사라져요.")
 
 
+def proxies_missing(name):
+    return FC_WEB.exists() and not all(p.exists() for p in run.proxy_paths(run.load(name)))
+
+
+def make_proxies(name, box):
+    try:
+        cfg = run.load(name)
+        for v, p in zip(cfg["videos"], run.proxy_paths(cfg)):
+            if not p.exists():
+                fc.make_proxy(v, p)
+    except Exception as e:
+        traceback.print_exc()
+        box.append(e)
+
+
 def job_cut(name, feedback=None):
+    # 편집 화면용 프록시는 Claude가 컷을 고르는 동안 옆에서 만든다
+    box, proxy = [], None
+    if proxies_missing(name):
+        proxy = threading.Thread(target=make_proxies, args=(name, box), daemon=True)
+        proxy.start()
     if not (run.WORK / name / "plan" / "index.json").exists():
         progress(name, "원본에서 0.5초마다 화면을 뽑는 중")
         run.cmd_prep(run.load(name))
     progress(name, "의견 반영해서 컷 고치는 중" if feedback else "Claude가 원본을 보고 쓸 구간을 고르는 중")
     plan = run.cmd_plan(run.load(name), feedback)
+    if proxy:
+        progress(name, "편집 화면용 가벼운 영상(프록시) 만드는 중")
+        proxy.join()
+        if box:
+            post(name, "note", f"편집 화면용 프록시를 만들지 못했어요. 편집 화면이 느릴 수 있어요. ({box[0]})")
     progress(name, "FilmCraft 타임라인에 올리는 중")
     run.cmd_cut(run.load(name))
     preview(name)
@@ -125,6 +150,13 @@ def job_subs(name, feedback=None):
     items = [{k: s.get(k) for k in ("t0", "t1", "text")} for s in subs["subs"]]
     text = subs.get("reply") or f"자막 {len(items)}개를 넣었어요."
     post(name, "ai", text, kind="subs", data={"subs": items, **spent(cfg, "subs")})
+
+
+def job_proxy(name):
+    progress(name, "편집 화면용 가벼운 영상(프록시) 만드는 중")
+    run.cmd_proxy(run.load(name))
+    set_stage(name, run.load(name).get("stage", "cut"), bump=True)
+    post(name, "note", "편집 화면용 프록시를 붙였어요. 이제 편집 화면이 가볍게 돌아요.")
 
 
 def job_render(name):
@@ -150,6 +182,7 @@ def state(name):
         "fc": fc.available(),
         "fc_web": FC_WEB.exists(),
         "videos": [Path(v).name for v in cfg["videos"]],
+        "proxies": [p.name if p.exists() else None for p in run.proxy_paths(cfg)],
         "chat": chat(name),
     }
 
@@ -278,6 +311,15 @@ def back(name: str):
     return state(name)
 
 
+@app.post("/api/projects/{name}/proxy")
+def proxy_start(name: str):
+    cfg_of(name)
+    if not (run.WORK / name / "edit.fcproj").exists():
+        raise HTTPException(400, "아직 편집 프로젝트가 없어요")
+    start(name, job_proxy)
+    return state(name)
+
+
 @app.post("/api/projects/{name}/open")
 def open_app(name: str):
     cfg_of(name)
@@ -297,6 +339,14 @@ def source(name: str, i: int):
     if not 0 <= i < len(videos):
         raise HTTPException(404, "그런 원본은 없어요")
     return FileResponse(videos[i])
+
+
+@app.get("/api/projects/{name}/proxy/{i}")
+def proxy_file(name: str, i: int):
+    paths = run.proxy_paths(cfg_of(name))
+    if not 0 <= i < len(paths) or not paths[i].exists():
+        raise HTTPException(404, "프록시가 없어요")
+    return FileResponse(paths[i], media_type="video/mp4")
 
 
 @app.get("/api/projects/{name}/fcproj")
@@ -319,10 +369,12 @@ async def put_fcproj(name: str, request: Request):
     if not any("Sequence" in (it.get("kind") or {}) for it in items):
         raise HTTPException(400, "시퀀스가 없는 프로젝트라 저장하지 않았어요")
     real = {Path(v).name: v for v in cfg["videos"]}
+    real.update({p.name: str(p) for p in run.proxy_paths(cfg)})
     for item in doc.get("project", {}).get("items", {}).values():
-        f = (((item.get("kind") or {}).get("Media") or {}).get("media") or {}).get("File")
-        if isinstance(f, dict) and Path(str(f.get("path", ""))).name in real:
-            f["path"] = real[Path(f["path"]).name]
+        m = (item.get("kind") or {}).get("Media") or {}
+        for f in ((m.get("media") or {}).get("File"), (m.get("proxy") or {}).get("File")):
+            if isinstance(f, dict) and Path(str(f.get("path", ""))).name in real:
+                f["path"] = real[Path(f["path"]).name]
     p = run.WORK / name / "edit.fcproj"
     p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     cfg["manual"] = True
