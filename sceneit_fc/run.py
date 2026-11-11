@@ -1,0 +1,231 @@
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+
+from . import ai, fc, timeline
+from .sheets import describe, project_sheets, source_sheets
+
+ROOT = Path(__file__).resolve().parent.parent
+PKG = Path(__file__).resolve().parent
+WORK = ROOT / "work"
+
+CUT_RULES = {
+    "minimal": "   - **컷 편집은 최소한으로.** 원본을 최대한 길게 이어서 쓰고, 꼭 빼야 하는 부분(흔들림, 의미 없는 구간, 화면이 가려진 구간 등)만 잘라낸다.\n   - 원본 순서를 바꾸지 않는다. 컷 수는 가능한 한 적게.",
+    "paced": "   - **모든 컷은 최소 1.5초 이상.** 그보다 짧은 컷은 만들지 않는다. 컷 길이는 1.5~4초 사이에서 장면에 맞게.\n   - 흐름은 전체 → 디테일 → 전체",
+}
+
+
+def fill(template, **kw):
+    text = (PKG / "prompts" / template).read_text(encoding="utf-8")
+    for k, v in kw.items():
+        text = text.replace(f"<<{k}>>", str(v))
+    return text
+
+
+def wdir(cfg):
+    return WORK / cfg["name"]
+
+
+def project_file(cfg):
+    return wdir(cfg) / "edit.fcproj"
+
+
+def load(name):
+    p = WORK / name / "project.json"
+    if not p.exists():
+        sys.exit(f"프로젝트 없음: {name} (먼저 new 또는 all)")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def save(cfg):
+    d = wdir(cfg)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "project.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def read_json(cfg, name):
+    p = wdir(cfg) / name
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def copy_texts(cfg, dest):
+    shutil.copyfile(cfg["style"], dest / "style.md")
+    shutil.copyfile(cfg["rules"], dest / "rules.md")
+
+
+def cmd_new(a):
+    videos = [str(Path(v).resolve()) for v in a.video]
+    info = fc.probe(videos[0])
+    layout = a.layout
+    if layout == "auto":
+        layout = "cover" if info["width"] / info["height"] < 0.7 else "fit"
+    cfg = {
+        "name": a.name,
+        "videos": videos,
+        "situation": a.situation,
+        "style": str(Path(a.style or PKG / "assets" / "style.md").resolve()),
+        "rules": str(Path(a.rules or PKG / "assets" / "rules.md").resolve()),
+        "cut": a.cut,
+        "layout": layout,
+        "length": a.length,
+        "model": a.model,
+        "cost": {},
+    }
+    save(cfg)
+    print(f"프로젝트 {a.name}: 영상 {len(videos)}개, 레이아웃 {layout}, 컷 {a.cut}")
+    return cfg
+
+
+def cmd_prep(cfg):
+    idx = source_sheets(cfg["videos"], wdir(cfg) / "plan")
+    print(f"원본 시트 {len(idx)}장")
+
+
+def revise(feedback, current):
+    return fill("revise.txt", feedback=feedback, current=current)
+
+
+def record(cfg, step, meta, resumed=False):
+    # claude -p는 --resume 하면 대화 전체 누적 비용을 준다. 이번 호출 비용은 이전 누적값을 빼서 구한다.
+    prev = cfg["cost"].get(step, {})
+    meta["total"] = meta["cost"]
+    if resumed and prev.get("session") == meta["session"]:
+        meta["cost"] = round(max(0.0, meta["total"] - prev.get("total", prev.get("cost", 0))), 6)
+    cfg["cost"][step] = meta
+    cfg.setdefault("session", {})[step] = meta["session"]
+    cfg["spent"] = round(cfg.get("spent", 0) + meta["cost"], 4)
+
+
+def now(cfg, name):
+    data = read_json(cfg, name)
+    return f"```json\n{json.dumps(data, ensure_ascii=False, indent=1)}\n```" if data else "(아직 없음)"
+
+
+def cmd_plan(cfg, feedback=None):
+    d = wdir(cfg) / "plan"
+    sess = cfg.get("session", {}).get("plan") if feedback else None
+    if sess:
+        prompt = revise(feedback, now(cfg, "plan.json"))
+    else:
+        idx = json.loads((d / "index.json").read_text())
+        copy_texts(cfg, d)
+        prompt = fill("plan.txt", situation=cfg["situation"], sheets=describe(idx), length=cfg["length"], cut_rule=CUT_RULES[cfg["cut"]])
+        if feedback:
+            prompt += "\n\n" + revise(feedback, now(cfg, "plan.json"))
+    (d / ("prompt_revise.txt" if feedback else "prompt.txt")).write_text(prompt, encoding="utf-8")
+    plan, meta = ai.ask(prompt, d, cfg["model"], resume=sess)
+    durations = [fc.probe(v)["duration"] for v in cfg["videos"]]
+    plan["cuts"] = timeline.clamp(plan.get("cuts", []), durations)
+    if not plan["cuts"]:
+        raise RuntimeError("Claude가 쓸 구간을 하나도 고르지 않았습니다")
+    (wdir(cfg) / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    record(cfg, "plan", meta, resumed=bool(sess))
+    save(cfg)
+    total = sum(c["t1"] - c["t0"] for c in plan["cuts"])
+    print(f"1단계: 컷 {len(plan['cuts'])}개, {total:.1f}초, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림")
+    for c in plan["cuts"]:
+        print(f"  v{c['src']} {c['t0']:>6.1f}~{c['t1']:>6.1f}  {c.get('scene', '')}")
+    return plan
+
+
+def cmd_build(cfg, with_subs=True):
+    """FilmCraft 프로젝트를 plan.json(+ subs.json)으로 새로 만든다."""
+    plan = read_json(cfg, "plan.json")
+    subs = (read_json(cfg, "subs.json") or {}).get("subs") if with_subs else None
+    duration = timeline.build(project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"))
+    cfg["duration"] = duration
+    if not with_subs:
+        cfg.get("session", {}).pop("subs", None)  # 컷이 바뀌면 자막 대화는 새로 시작
+    save(cfg)
+    print(f"편집 프로젝트: {project_file(cfg)} ({duration:.1f}초, 자막 {len(subs or [])}개)")
+
+
+def cmd_cut(cfg):
+    cmd_build(cfg, with_subs=False)
+
+
+def cmd_subs(cfg, feedback=None):
+    w = wdir(cfg)
+    d = w / "subs"
+    sess = cfg.get("session", {}).get("subs") if feedback else None
+    if sess:
+        prompt = revise(feedback, now(cfg, "subs.json"))
+    else:
+        cmd_build(cfg, with_subs=False)  # 자막 없는 화면으로 시트를 뽑는다
+        cfg = load(cfg["name"])
+        idx = project_sheets(project_file(cfg), d)
+        copy_texts(cfg, d)
+        shutil.copyfile(w / "plan.json", d / "plan.json")
+        prompt = fill("subs.txt", situation=cfg["situation"], duration=f"{cfg['duration']:.1f}", sheets=describe(idx))
+        if feedback:
+            prompt += "\n\n" + revise(feedback, now(cfg, "subs.json"))
+    (d / ("prompt_revise.txt" if feedback else "prompt.txt")).write_text(prompt, encoding="utf-8")
+    subs, meta = ai.ask(prompt, d, cfg["model"], resume=sess)
+    if not isinstance(subs.get("subs"), list):
+        raise RuntimeError("Claude 응답에 subs 목록이 없습니다")
+    end = cfg["duration"]
+    subs["subs"] = [s for s in subs["subs"] if float(s["t0"]) < end and str(s.get("text", "")).strip()]
+    for s in subs["subs"]:
+        s["t1"] = min(float(s["t1"]), end)
+    (w / "subs.json").write_text(json.dumps(subs, ensure_ascii=False, indent=1), encoding="utf-8")
+    record(cfg, "subs", meta, resumed=bool(sess))
+    save(cfg)
+    print(f"2단계: 자막 {len(subs['subs'])}개, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림")
+    for s in subs["subs"]:
+        print(f"  {float(s['t0']):>5.1f}~{float(s['t1']):>5.1f}  {s['text'].replace(chr(10), ' / ')}")
+    cmd_build(load(cfg["name"]))
+    return subs
+
+
+def cmd_preview(cfg):
+    out = wdir(cfg) / "preview.mp4"
+    fc.export_video(project_file(cfg), out, preview=True)
+    print(f"미리보기: {out}")
+
+
+def cmd_render(cfg):
+    out = wdir(cfg) / "final.mp4"
+    fc.export_video(project_file(cfg), out)
+    print(f"완성: {out}")
+
+
+STEPS = {"prep": cmd_prep, "plan": cmd_plan, "cut": cmd_cut, "subs": cmd_subs, "render": cmd_render}
+EXTRA = {"build": cmd_build, "preview": cmd_preview}
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="python -m sceneit_fc.run")
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("new", "all"):
+        p = sp.add_parser(name)
+        p.add_argument("name")
+        p.add_argument("--video", action="append", required=True)
+        p.add_argument("--situation", required=True)
+        p.add_argument("--style")
+        p.add_argument("--rules")
+        p.add_argument("--cut", choices=["minimal", "paced"], default="minimal")
+        p.add_argument("--layout", choices=["auto", "cover", "fit"], default="auto")
+        p.add_argument("--length", default="15~30")
+        p.add_argument("--model", default="claude-opus-5-5")
+        if name == "all":
+            p.add_argument("--no-render", action="store_true")
+    for step in [*STEPS, *EXTRA]:
+        p = sp.add_parser(step)
+        p.add_argument("name")
+    a = ap.parse_args()
+    if a.cmd in ("new", "all"):
+        cfg = cmd_new(a)
+        if a.cmd == "all":
+            for step in STEPS:
+                if step == "render" and a.no_render:
+                    break
+                STEPS[step](cfg)
+                cfg = load(a.name)
+        return
+    {**STEPS, **EXTRA}[a.cmd](load(a.name))
+
+
+if __name__ == "__main__":
+    main()
