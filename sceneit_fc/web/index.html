@@ -30,6 +30,8 @@ select { max-width: 220px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .dot.on { background: var(--ok); }
 .view { position: relative; flex: 1; min-height: 0; }
+.view iframe.fc { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #1b1b1b; }
+.pill.low { top: auto; bottom: 14px; }
 .view video.prev { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
 .empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: var(--dim); padding: 24px; }
 .empty b { display: block; color: var(--text); font-size: 17px; font-weight: 600; margin-bottom: 6px; }
@@ -90,10 +92,12 @@ a { color: var(--accent); }
       <button class="btn" id="newBtn" type="button">+ 새 프로젝트</button>
       <span class="spacer"></span>
       <span class="status"><span class="dot" id="sdot"></span><span id="stext">FilmCraft</span></span>
-      <button class="btn" id="openfc" type="button" disabled>FilmCraft에서 열기</button>
+      <button class="btn" id="savefc" type="button" hidden>편집 저장</button>
     </div>
     <div class="view">
+      <iframe class="fc" id="fc" title="FilmCraft 편집 화면" hidden></iframe>
       <video class="prev" id="prev" controls playsinline preload="metadata" hidden></video>
+      <div class="pill low" id="fcpill" hidden><span id="fcpilltext"></span></div>
       <div class="empty" id="empty"></div>
       <div class="pill" id="pill" hidden><div class="spin"></div><span id="pilltext"></span></div>
     </div>
@@ -180,12 +184,13 @@ function showForm() {
   $("actions").innerHTML = ""; actKey = "";
   document.querySelectorAll(".step").forEach((e) => (e.className = "step"));
   $("prev").hidden = true; $("prev").removeAttribute("src"); $("prev").load(); $("pill").hidden = true;
-  $("openfc").disabled = true;
+  fcReset();
   $("empty").hidden = false;
   $("empty").innerHTML = `<div><b>여기에 미리보기 영상이 떠요</b>오른쪽에서 원본 영상과 상황을 넣고 시작하세요.</div>`;
 }
 
 function openProject(name) {
+  fcReset();
   cur = name; drawn = 0; shownRev = -1; actKey = "";
   history.replaceState(null, "", "#" + enc(name));
   $("proj").value = name;
@@ -276,9 +281,20 @@ function draw() {
 }
 
 function view() {
-  $("openfc").disabled = !st.ready.cut || st.busy;
+  const web = st.fc_web && st.ready.cut && st.rev > 0;
+  $("savefc").hidden = !web;
+  $("savefc").disabled = st.busy;
+  $("savefc").textContent = fcDirty ? "편집 저장 ●" : "편집 저장";
   $("pill").hidden = !(st.busy && st.rev > 0);
   $("pilltext").textContent = st.progress || "";
+  if (web) {
+    fcEnsure();
+    $("fc").hidden = false;
+    $("prev").hidden = true;
+    $("empty").hidden = true;
+    return;
+  }
+  $("fc").hidden = true;
   if (st.rev > 0 && st.ready.preview) {
     if (st.rev !== shownRev) {
       $("prev").src = `/api/projects/${enc(cur)}/preview?v=${st.rev}`;
@@ -293,9 +309,104 @@ function view() {
   $("empty").innerHTML = !st.fc
     ? `<div><b>filmcraft-cli가 없어요</b><code>python scripts/get_filmcraft.py</code> 로 받은 뒤 다시 띄우세요.</div>`
     : st.busy
-      ? `<div><div class="spin" style="margin:0 auto 12px;width:22px;height:22px"></div><b>${esc(st.progress)}</b>컷이 나오면 여기에 미리보기 영상이 떠요.</div>`
+      ? `<div><div class="spin" style="margin:0 auto 12px;width:22px;height:22px"></div><b>${esc(st.progress)}</b>컷이 나오면 여기에 FilmCraft 편집 화면이 떠요.</div>`
       : `<div><b>아직 컷이 없어요</b>오른쪽에 다시 해 달라고 적어 보세요.</div>`;
 }
+
+// 왼쪽 FilmCraft 웹 편집 화면 (?host=parent: 저장한 파일을 내려받지 않고 이 페이지로 넘겨준다)
+let fcKey = "", fcDirty = false, fcOpen = false;
+const fcWin = () => $("fc").contentWindow;
+
+function fcNote(text) {
+  $("fcpill").hidden = !text;
+  $("fcpilltext").textContent = text || "";
+}
+
+function fcReset() {
+  fcKey = ""; fcDirty = false; fcOpen = false; fcNote("");
+  $("fc").hidden = true;
+  $("fc").src = "about:blank";
+}
+
+function fcEnsure() {
+  // 프로젝트나 단계 결과(rev)가 바뀌면 FilmCraft를 새로 띄워 깨끗한 상태에서 연다
+  const key = `${cur}#${st.rev}`;
+  if (key === fcKey) return;
+  fcKey = key; fcDirty = false; fcOpen = false;
+  fcNote("FilmCraft 여는 중");
+  $("fc").src = `/filmcraft/?host=parent&k=${enc(key)}`;
+}
+
+async function fcLoad() {
+  const key = fcKey, name = cur, videos = st.videos || [];
+  try {
+    const fw = fcWin().filmcraft;
+    const paths = {};
+    for (let i = 0; i < videos.length; i++) {
+      fcNote(`원본 불러오는 중 ${i + 1}/${videos.length}`);
+      const r = await fw.importUrl(`/api/projects/${enc(name)}/source/${i}`, videos[i]);
+      if (r.errors && r.errors.length) throw new Error(JSON.stringify(r.errors[0]));
+      paths[videos[i]] = r.paths[0];
+    }
+    const res = await fetch(`/api/projects/${enc(name)}/fcproj?t=${Date.now()}`);
+    if (!res.ok) throw new Error(`프로젝트를 못 받았어요 (${res.status})`);
+    const doc = await res.json();
+    // 프로젝트에 적힌 원본 경로(서버 경로)를 브라우저 안 경로로 바꾼다
+    for (const it of Object.values(doc.project.items || {})) {
+      const f = it.kind && it.kind.Media && it.kind.Media.media && it.kind.Media.media.File;
+      if (f && paths[f.path.split("/").pop()]) f.path = paths[f.path.split("/").pop()];
+    }
+    if (key !== fcKey) return;
+    // File은 iframe 쪽 것으로 만들어야 FilmCraft가 파일로 알아본다
+    const r = await fw.openProject(new (fcWin().File)([JSON.stringify(doc)], "edit.fcproj"));
+    fcOpen = true;
+    fcNote(r && r.missingMedia ? `원본 ${r.missingMedia}개를 찾지 못했어요` : "");
+  } catch (e) {
+    if (key === fcKey) fcNote("FilmCraft에 열지 못했어요: " + e.message);
+  }
+}
+
+async function fcSaved(m) {
+  if (/\.fcproj$/i.test(m.name || "")) {
+    if (!fcOpen) return flash("편집 프로젝트가 아직 열리지 않아서 저장하지 않았어요.");
+    const r = await fetch(`/api/projects/${enc(cur)}/fcproj`, { method: "PUT", body: m.bytes });
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({}));
+      return flash(j.detail || `저장 실패 (${r.status})`);
+    }
+    fcDirty = false;
+    refresh();
+    return;
+  }
+  // 내보내기 같은 다른 파일은 내려받기
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([m.bytes]));
+  a.download = m.name || "filmcraft-file";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+window.addEventListener("message", (e) => {
+  if (!fcKey || e.source !== fcWin()) return;
+  const m = e.data || {};
+  if (m.type === "filmcraft:ready") fcLoad();
+  else if (m.type === "filmcraft:dirty") { fcDirty = fcOpen && !!m.dirty; if (st) view(); }
+  else if (m.type === "filmcraft:save") fcSaved(m);
+  else if (m.type === "filmcraft:failed") fcNote("FilmCraft를 띄우지 못했어요: " + (m.error || ""));
+});
+
+window.addEventListener("beforeunload", (e) => { if (fcDirty) e.preventDefault(); });
+
+$("savefc").onclick = async () => {
+  if (!fcOpen) return;
+  try {
+    await fcWin().filmcraft.execute("file.save", {});
+  } catch (e) {
+    flash("저장하지 못했어요: " + e.message);
+  }
+};
+
+const unsaved = () => fcDirty && (flash("편집 화면에 저장하지 않은 변경이 있어요. 위의 '편집 저장'을 누른 뒤 다시 해 주세요."), true);
 
 function flash(text) {
   $("log").insertAdjacentHTML("beforeend", `<div class="msg error">${esc(text)}</div>`);
@@ -314,24 +425,15 @@ async function act(path, body) {
   }
 }
 
-$("openfc").onclick = async () => {
-  if (!cur) return;
-  try {
-    await api(`/api/projects/${enc(cur)}/open`, { method: "POST" });
-  } catch (e) {
-    flash(e.message);
-  }
-};
-
 $("actions").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-act]");
-  if (b && cur) { b.disabled = true; act(b.dataset.act); }
+  if (b && cur && !unsaved()) { b.disabled = true; act(b.dataset.act); }
 });
 
 $("composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("input").value.trim();
-  if (!text || !cur || (st && st.busy)) return;
+  if (!text || !cur || (st && st.busy) || unsaved()) return;
   $("input").value = "";
   if (!(await act("message", { text }))) $("input").value = text;
 });

@@ -6,6 +6,7 @@
 # 단계가 끝날 때마다 FilmCraft로 절반 크기 미리보기(preview.mp4)를 뽑아 왼쪽에 보여 준다.
 import argparse
 import json
+import mimetypes
 import threading
 import time
 import traceback
@@ -14,11 +15,14 @@ from types import SimpleNamespace
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from . import fc, run
 
 WEB = run.PKG / "web"
+FC_WEB = run.ROOT / "bin" / "filmcraft-web"  # FilmCraft 웹 빌드(왼쪽 편집 화면). scripts/get_filmcraft.py 가 받는다
+mimetypes.add_type("application/wasm", ".wasm")
 app = FastAPI()
 JOBS = {}
 LOCK = threading.Lock()
@@ -86,8 +90,16 @@ def spent(cfg, step):
 
 
 def preview(name):
+    # 왼쪽에 FilmCraft 웹 편집 화면이 있으면 프로젝트를 바로 열어 보므로 미리보기 영상은 만들지 않는다.
+    if FC_WEB.exists():
+        return
     progress(name, "미리보기 영상 만드는 중")
     run.cmd_preview(run.load(name))
+
+
+def warn_manual(name):
+    if run.load(name).get("manual"):
+        post(name, "note", "컷을 새로 고르면 편집 화면에서 직접 고친 내용은 사라져요.")
 
 
 def job_cut(name, feedback=None):
@@ -136,6 +148,8 @@ def state(name):
         "progress": job and job["progress"],
         "since": job and job["since"],
         "fc": fc.available(),
+        "fc_web": FC_WEB.exists(),
+        "videos": [Path(v).name for v in cfg["videos"]],
         "chat": chat(name),
     }
 
@@ -152,7 +166,7 @@ def projects():
         cfg = json.loads(p.read_text(encoding="utf-8"))
         if "stage" in cfg:
             items.append({"name": cfg["name"], "stage": cfg["stage"]})
-    return {"projects": items, "fc": fc.available()}
+    return {"projects": items, "fc": fc.available(), "fc_web": FC_WEB.exists()}
 
 
 @app.get("/api/projects/{name}")
@@ -220,6 +234,7 @@ def message(name: str, body: dict):
         raise HTTPException(409, "아직 작업 중이에요")
     post(name, "user", text)
     if cfg.get("stage") == "cut":
+        warn_manual(name)
         start(name, job_cut, text)
     else:  # subs, done: 자막 단계에서 다시
         set_stage(name, "subs")
@@ -276,6 +291,46 @@ def open_app(name: str):
     return {"ok": True}
 
 
+@app.get("/api/projects/{name}/source/{i}")
+def source(name: str, i: int):
+    videos = cfg_of(name)["videos"]
+    if not 0 <= i < len(videos):
+        raise HTTPException(404, "그런 원본은 없어요")
+    return FileResponse(videos[i])
+
+
+@app.get("/api/projects/{name}/fcproj")
+def get_fcproj(name: str):
+    return FileResponse(media(name, "edit.fcproj", "편집 프로젝트"), media_type="application/json")
+
+
+@app.put("/api/projects/{name}/fcproj")
+async def put_fcproj(name: str, request: Request):
+    """FilmCraft 웹에서 저장한 프로젝트를 받는다. 원본 경로는 브라우저 안 경로라서 서버의 실제 경로로 되돌린다."""
+    cfg = cfg_of(name)
+    if name in JOBS:
+        raise HTTPException(409, "작업 중에는 저장할 수 없어요")
+    try:
+        doc = json.loads(await request.body())
+        assert doc.get("format") == "filmcraft.project"
+        items = doc["project"]["items"].values()
+    except Exception:
+        raise HTTPException(400, "FilmCraft 프로젝트 파일이 아니에요")
+    if not any("Sequence" in (it.get("kind") or {}) for it in items):
+        raise HTTPException(400, "시퀀스가 없는 프로젝트라 저장하지 않았어요")
+    real = {Path(v).name: v for v in cfg["videos"]}
+    for item in doc.get("project", {}).get("items", {}).values():
+        f = (((item.get("kind") or {}).get("Media") or {}).get("media") or {}).get("File")
+        if isinstance(f, dict) and Path(str(f.get("path", ""))).name in real:
+            f["path"] = real[Path(f["path"]).name]
+    p = run.WORK / name / "edit.fcproj"
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    cfg["manual"] = True
+    run.save(cfg)
+    post(name, "note", "편집 화면에서 고친 내용을 저장했어요. 영상 뽑기에 그대로 반영돼요.")
+    return {"ok": True}
+
+
 def media(name, fname, label):
     cfg_of(name)
     p = run.WORK / name / fname
@@ -292,6 +347,10 @@ def preview_video(name: str):
 @app.get("/api/projects/{name}/video")
 def video(name: str):
     return FileResponse(media(name, "final.mp4", "완성 영상"), media_type="video/mp4", filename=f"{name}.mp4")
+
+
+if FC_WEB.exists():
+    app.mount("/filmcraft", StaticFiles(directory=FC_WEB, html=True), name="filmcraft")
 
 
 def main():

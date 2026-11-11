@@ -5,14 +5,14 @@
 [FilmCraft](https://github.com/storytold/filmcraft)(오픈소스 NLE, MIT/Apache-2.0)로 통째로 바꾼 버전입니다.
 
 - 영상 읽기·자르기·HDR 변환·흐린 배경·자막·렌더를 전부 `filmcraft-cli` 한 실행 파일로 합니다. Node, 크롬, ffmpeg가 필요 없습니다.
-- 결과는 FilmCraft 프로젝트(`work/<이름>/edit.fcproj`)라서 FilmCraft 앱에서 열어 이어서 편집할 수 있습니다.
+- 결과는 FilmCraft 프로젝트(`work/<이름>/edit.fcproj`)이고, 채팅 화면 왼쪽에 FilmCraft 편집기(웹 버전)가 그대로 떠서 손으로 다듬을 수 있습니다.
 - 자막은 꾸미지 않습니다. 흰 글씨 + 검은 테두리, 아래 가운데, 한 가지 크기. Claude는 문구와 시간만 정합니다.
 
 ## 준비 (macOS)
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/get_filmcraft.py   # bin/filmcraft-cli (FilmCraft 0.19.0, SHA-256 검사)
+.venv/bin/python scripts/get_filmcraft.py   # bin/filmcraft-cli + bin/filmcraft-web (FilmCraft 0.19.0, SHA-256 검사)
 ```
 
 Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가 로그인된 상태여야 합니다.
@@ -24,15 +24,21 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 .venv/bin/python -m sceneit_fc.app      # http://localhost:8000
 ```
 
-왼쪽은 미리보기 영상, 오른쪽은 채팅입니다.
+왼쪽은 FilmCraft 편집기(웹 버전, 데스크톱 앱과 같은 UI), 오른쪽은 채팅입니다. 데스크톱 앱은 필요 없습니다.
 
-1. **컷 편집**: Claude가 원본을 0.5초 간격 화면으로 보고 쓸 구간을 고릅니다. FilmCraft 타임라인에 올리고 미리보기를 보여 줍니다.
-2. **자막**: 편집된 화면을 보고 자막 문구와 시간을 씁니다.
-3. **완성**: 원래 크기로 렌더합니다.
+1. **컷 편집**: Claude가 원본을 0.5초 간격 화면으로 보고 쓸 구간을 고릅니다. FilmCraft 타임라인에 올려 왼쪽에 엽니다.
+2. **자막**: 편집된 화면을 보고 자막 문구와 시간을 써서 자막 트랙으로 넣습니다.
+3. **완성**: 서버에서 원래 크기로 렌더합니다(GPU).
 
 단계마다 "좋아요"로 넘어가거나, 고칠 점을 채팅으로 말하면 그 단계를 다시 합니다(같은 Claude 대화를 이어 가서 빠르고 쌉니다).
-"FilmCraft에서 열기"는 [FilmCraft 앱](https://getartcraft.com/apps/filmcraft)이 설치돼 있으면 지금 프로젝트를 엽니다.
-앱에서 고친 내용은 단계를 다시 돌리면 덮어써집니다.
+
+왼쪽에서 직접 고친 뒤 위의 **편집 저장**(또는 ⌘S)을 누르면 서버의 `edit.fcproj`에 저장되고 최종 렌더에 그대로 들어갑니다.
+- 자막을 채팅으로 다시 고치면 자막 트랙만 바뀌고, 직접 고친 컷 등은 남습니다. Claude는 직접 고친 자막 문구를 기준으로 고칩니다.
+- 컷을 채팅으로 다시 고르면 프로젝트를 새로 만들기 때문에 직접 고친 내용은 사라집니다.
+- 저장하지 않은 변경이 있으면 채팅·단계 버튼을 막습니다.
+
+웹 편집기는 `/filmcraft/?host=parent`로 같은 서버에서 띄우고, 원본 영상은 `/api/projects/<이름>/source/<번호>`로 넘겨 브라우저 하드웨어 디코딩(WebCodecs)으로 재생합니다.
+`bin/filmcraft-web`이 없으면 왼쪽은 절반 크기 미리보기 영상으로 대신합니다.
 
 ## 명령줄
 
@@ -41,7 +47,7 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 ```
 
 단계별: `new` → `prep`(원본 시트) → `plan`(컷 고르기) → `cut`(타임라인) → `subs`(자막) → `render`.
-그 밖에 `build`(plan.json·subs.json으로 프로젝트 다시 만들기), `preview`(절반 크기 미리보기).
+그 밖에 `build`(plan.json·subs.json으로 프로젝트 다시 만들기), `captions`(subs.json을 자막 트랙으로만 다시 넣기), `preview`(절반 크기 미리보기).
 
 | 옵션 | 값 |
 |---|---|
@@ -58,7 +64,7 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 | `sceneit_fc/sheets.py` | Claude가 보는 0.5초 간격 화면 시트 |
 | `sceneit_fc/ai.py` | `claude -p` 호출, `--resume`로 대화 이어 가기 |
 | `sceneit_fc/run.py` | 단계별 명령줄 |
-| `sceneit_fc/app.py`, `web/index.html` | 채팅 편집 화면 |
+| `sceneit_fc/app.py`, `web/index.html` | 채팅 편집 화면 (FilmCraft 웹 편집기 끼워 넣기, 저장 받기) |
 | `sceneit_fc/prompts/` | 컷·자막·수정 프롬프트 |
 | `sceneit_fc/assets/` | 기본 말투(style.md)·자막 규칙(rules.md) |
 

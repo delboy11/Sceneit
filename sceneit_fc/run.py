@@ -98,6 +98,20 @@ def record(cfg, step, meta, resumed=False):
     cfg["spent"] = round(cfg.get("spent", 0) + meta["cost"], 4)
 
 
+def project_subs(cfg):
+    """편집 프로젝트의 자막 트랙(사용자가 FilmCraft에서 직접 고쳤을 수 있다)을 subs 형식으로."""
+    d = json.loads(fc.call(["exec", "captions.list"], project=project_file(cfg)))
+    caps = [c for t in d.get("tracks", []) for c in t.get("captions", [])]
+    return [{"t0": round(c["start"] / fc.TICKS, 2), "t1": round(c["end"] / fc.TICKS, 2), "text": c["text"]} for c in sorted(caps, key=lambda c: c["start"])]
+
+
+def subs_now(cfg):
+    if cfg.get("manual") and project_file(cfg).exists():
+        cur = {"subs": project_subs(cfg)}
+        return "사용자가 편집 화면에서 직접 고친 자막입니다. 이것을 기준으로 고치세요.\n```json\n" + json.dumps(cur, ensure_ascii=False, indent=1) + "\n```"
+    return now(cfg, "subs.json")
+
+
 def now(cfg, name):
     data = read_json(cfg, name)
     return f"```json\n{json.dumps(data, ensure_ascii=False, indent=1)}\n```" if data else "(아직 없음)"
@@ -136,6 +150,7 @@ def cmd_build(cfg, with_subs=True):
     subs = (read_json(cfg, "subs.json") or {}).get("subs") if with_subs else None
     duration = timeline.build(project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"))
     cfg["duration"] = duration
+    cfg.pop("manual", None)  # 새로 만들었으니 편집 화면에서 손댄 내용은 없다
     if not with_subs:
         cfg.get("session", {}).pop("subs", None)  # 컷이 바뀌면 자막 대화는 새로 시작
     save(cfg)
@@ -150,17 +165,19 @@ def cmd_subs(cfg, feedback=None):
     w = wdir(cfg)
     d = w / "subs"
     sess = cfg.get("session", {}).get("subs") if feedback else None
-    if sess:
-        prompt = revise(feedback, now(cfg, "subs.json"))
-    else:
-        cmd_build(cfg, with_subs=False)  # 자막 없는 화면으로 시트를 뽑는다
+    if not project_file(cfg).exists():
+        cmd_build(cfg, with_subs=False)
         cfg = load(cfg["name"])
-        idx = project_sheets(project_file(cfg), d)
+    cfg["duration"] = timeline.duration(project_file(cfg))  # 편집 화면에서 길이가 바뀌었을 수 있다
+    if sess:
+        prompt = revise(feedback, subs_now(cfg))
+    else:
+        idx = project_sheets(project_file(cfg), d)  # 자막은 입히지 않고 뽑는다
         copy_texts(cfg, d)
         shutil.copyfile(w / "plan.json", d / "plan.json")
         prompt = fill("subs.txt", situation=cfg["situation"], duration=f"{cfg['duration']:.1f}", sheets=describe(idx))
         if feedback:
-            prompt += "\n\n" + revise(feedback, now(cfg, "subs.json"))
+            prompt += "\n\n" + revise(feedback, subs_now(cfg))
     (d / ("prompt_revise.txt" if feedback else "prompt.txt")).write_text(prompt, encoding="utf-8")
     subs, meta = ai.ask(prompt, d, cfg["model"], resume=sess)
     if not isinstance(subs.get("subs"), list):
@@ -175,8 +192,16 @@ def cmd_subs(cfg, feedback=None):
     print(f"2단계: 자막 {len(subs['subs'])}개, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림")
     for s in subs["subs"]:
         print(f"  {float(s['t0']):>5.1f}~{float(s['t1']):>5.1f}  {s['text'].replace(chr(10), ' / ')}")
-    cmd_build(load(cfg["name"]))
+    cmd_apply_subs(load(cfg["name"]))
     return subs
+
+
+def cmd_apply_subs(cfg):
+    """subs.json을 편집 프로젝트의 자막 트랙으로 넣는다(컷은 그대로)."""
+    subs = (read_json(cfg, "subs.json") or {}).get("subs") or []
+    fit = cfg["videos"][0] if cfg["layout"] == "fit" else None
+    timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"))
+    print(f"자막 {len(subs)}개를 편집 프로젝트에 넣음")
 
 
 def cmd_preview(cfg):
@@ -192,7 +217,7 @@ def cmd_render(cfg):
 
 
 STEPS = {"prep": cmd_prep, "plan": cmd_plan, "cut": cmd_cut, "subs": cmd_subs, "render": cmd_render}
-EXTRA = {"build": cmd_build, "preview": cmd_preview}
+EXTRA = {"build": cmd_build, "captions": cmd_apply_subs, "preview": cmd_preview}
 
 
 def main():

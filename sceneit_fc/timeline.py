@@ -2,6 +2,7 @@
 # 세로 1080x1920 30fps 시퀀스에 원본 구간을 바로 올리므로 따로 잘라 둔 영상이 없다.
 #   cover: V1에 원본을 화면에 꽉 채움
 #   fit  : V1에 같은 구간을 꽉 채우고 흐리게(배경), V2에 원본 전체가 보이게 맞춤
+import json
 from pathlib import Path
 
 from . import fc
@@ -101,11 +102,24 @@ def build(project, videos, cuts, layout, subs=None, caption=None):
         for clip in v1:
             steps.append(("effects.setParam", {"clip": clip, "effect": "gaussian_blur", "param": "blurriness", "value": BLUR}))
             steps.append(("effects.setParam", {"clip": clip, "effect": "gaussian_blur", "param": "repeat_edge", "value": True}))
-    if subs:
-        path = project.with_suffix(".srt")
-        path.write_text(srt(subs), encoding="utf-8")
-        style = {**CAPTION, **({"margin": fit_margin(videos[0])} if fit else {}), **(caption or {})}
-        steps.append(("captions.import", {"path": str(path), "name": "자막", "language": "ko"}))
-        steps.append(("captions.setStyle", {"track": "C1", **style}))
     fc.run(steps, project=project, save=True)
+    if subs:
+        set_captions(project, subs, videos[0] if fit else None, caption)
     return frame / FPS
+
+
+def duration(project):
+    return fc.inspect_sequence(project)["durationFrames"] / FPS
+
+
+def set_captions(project, subs, fit_video=None, caption=None):
+    """프로젝트의 자막 트랙을 subs로 바꾼다. 컷 등 나머지는 그대로 둔다(편집 화면에서 손댄 내용 유지)."""
+    project = Path(project)
+    old = json.loads(fc.call(["exec", "captions.list"], project=project)).get("tracks", [])
+    steps = [("captions.deleteTrack", {"track": t["id"]}) for t in old]
+    path = project.with_suffix(".srt")
+    path.write_text(srt(subs), encoding="utf-8")
+    style = {**CAPTION, **({"margin": fit_margin(fit_video)} if fit_video else {}), **(caption or {})}
+    steps.append(("captions.import", {"path": str(path), "name": "자막", "language": "ko"}))
+    steps.append(("captions.setStyle", {"track": "C1", **style}))
+    fc.run(steps, project=project, save=True)
