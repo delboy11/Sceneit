@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import fc, run
+from . import fc, presets, run
 
 WEB = run.PKG / "web"
 FC_WEB = run.ROOT / "bin" / "filmcraft-web"  # FilmCraft 웹 빌드(왼쪽 편집 화면). scripts/get_filmcraft.py 가 받는다
@@ -139,7 +139,7 @@ def job_cut(name, feedback=None):
     cfg = set_stage(name, "cut", bump=True)
     cuts = [{k: c.get(k) for k in ("src", "t0", "t1", "scene", "why")} for c in plan["cuts"]]
     text = plan.get("reply") or f"컷 {len(cuts)}개로 {cfg['duration']:.1f}초 영상을 만들었어요."
-    post(name, "ai", text, kind="cut", data={"cuts": cuts, "duration": cfg["duration"], **spent(cfg, "plan")})
+    post(name, "ai", text, kind="cut", data={"cuts": cuts, "duration": cfg["duration"], "checks": plan.get("checks"), **spent(cfg, "plan")})
 
 
 def job_subs(name, feedback=None):
@@ -147,9 +147,10 @@ def job_subs(name, feedback=None):
     subs = run.cmd_subs(run.load(name), feedback)
     preview(name)
     cfg = set_stage(name, "subs", bump=True)
-    items = [{k: s.get(k) for k in ("t0", "t1", "text")} for s in subs["subs"]]
+    items = [{k: s.get(k) for k in ("t0", "t1", "text", "role")} for s in subs["subs"]]
     text = subs.get("reply") or f"자막 {len(items)}개를 넣었어요."
-    post(name, "ai", text, kind="subs", data={"subs": items, **spent(cfg, "subs")})
+    data = {"subs": items, "checks": subs.get("checks"), "caption": subs.get("caption"), **spent(cfg, "subs")}
+    post(name, "ai", text, kind="subs", data=data)
 
 
 def job_proxy(name):
@@ -173,6 +174,7 @@ def state(name):
     return {
         "name": name,
         "stage": cfg.get("stage", "cut"),
+        "preset": cfg.get("preset"),
         "rev": cfg.get("rev", 0),
         "spent": cfg.get("spent", 0),
         "ready": {"cut": (d / "edit.fcproj").exists(), "subs": (d / "subs.json").exists(), "preview": (d / "preview.mp4").exists()},
@@ -200,6 +202,15 @@ def projects():
         if "stage" in cfg:
             items.append({"name": cfg["name"], "stage": cfg["stage"]})
     return {"projects": items, "fc": fc.available(), "fc_web": FC_WEB.exists()}
+
+
+@app.get("/api/presets")
+def preset_list():
+    items = [{"name": "", "label": "기본", "cut": "minimal", "length": "15~30"}]
+    for n in presets.names():
+        p = presets.load(n)
+        items.append({"name": n, "label": p.get("about", n), "cut": p.get("cut"), "length": p.get("length"), "frame": p.get("frame")})
+    return {"presets": items, "cuts": run.CUT_LABELS}
 
 
 @app.get("/api/projects/{name}")
@@ -234,15 +245,17 @@ def create(body: dict):
     situation = str(body.get("situation", "")).strip()
     if not situation:
         raise HTTPException(400, "상황을 한 줄 적어 주세요")
+    preset = body.get("preset") if body.get("preset") in presets.names() else None
     a = SimpleNamespace(
         name=name,
         video=[str(f) for f in files],
         situation=situation,
+        preset=preset,
         style=None,
         rules=None,
-        cut=body.get("cut") if body.get("cut") in run.CUT_RULES else "minimal",
+        cut=body.get("cut") if body.get("cut") in run.CUT_RULES else None,
         layout=body.get("layout") if body.get("layout") in ("auto", "cover", "fit") else "auto",
-        length=str(body.get("length") or "15~30"),
+        length=str(body.get("length") or "").strip() or None,
         model=body.get("model") or "claude-opus-5-5",
     )
     try:
@@ -252,7 +265,7 @@ def create(body: dict):
     cfg.update(stage="cut", rev=0)
     run.save(cfg)
     names = ", ".join(f.name for f in files)
-    post(name, "user", situation, kind="start", data={"files": names, "cut": a.cut, "layout": cfg["layout"], "length": a.length})
+    post(name, "user", situation, kind="start", data={"files": names, "cut": cfg["cut"], "layout": cfg["layout"], "length": cfg["length"], "preset": cfg.get("preset"), "frame": cfg.get("frame")})
     start(name, job_cut)
     return state(name)
 

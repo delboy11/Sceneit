@@ -4,7 +4,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import ai, fc, timeline
+from . import ai, fc, presets, timeline
 from .sheets import describe, project_sheets, source_sheets
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,7 +14,12 @@ WORK = ROOT / "work"
 CUT_RULES = {
     "minimal": "   - **컷 편집은 최소한으로.** 원본을 최대한 길게 이어서 쓰고, 꼭 빼야 하는 부분(흔들림, 의미 없는 구간, 화면이 가려진 구간 등)만 잘라낸다.\n   - 원본 순서를 바꾸지 않는다. 컷 수는 가능한 한 적게.",
     "paced": "   - **모든 컷은 최소 1.5초 이상.** 그보다 짧은 컷은 만들지 않는다. 컷 길이는 1.5~4초 사이에서 장면에 맞게.\n   - 흐름은 전체 → 디테일 → 전체",
+    # 로블록스 한국어 릴스 조사: 10~20초마다 장면 전환일 때 조회수가 가장 높았고, 원테이크와 10초에 4번 이상은 낮았다.
+    "rhythm": "   - **10~20초마다 한 번 장면이 바뀌게 고른다.** 원본을 통으로 이어 쓰지 말고 하이라이트 구간만 골라 이어 붙인다. 한 컷은 5~20초.\n   - 컷 수는 최소 ⌈목표 길이 ÷ 20초⌉개(30초면 2~3컷). scenes.txt에 적힌 원본 장면 전환 시각도 장면 전환으로 센다.\n   - 10초 안에 장면이 4번 이상 바뀌는 빠른 편집(2.5초보다 짧은 컷 연속)은 하지 않는다.\n   - 원본 순서는 되도록 지킨다.",
+    # 로블록스 영어 릴스 관습(약 5초마다 전환). 컷 속도는 조회수와 관계가 없었다.
+    "flow": "   - **내용 흐름대로 자른다.** 늘어지는 구간은 버리고, 장면은 보통 3~8초마다 바뀌게 고른다.\n   - 원본 순서는 되도록 지킨다.",
 }
+CUT_LABELS = {"minimal": "원본 흐름 유지", "paced": "짧은 컷으로 재구성", "rhythm": "10~20초마다 장면 전환", "flow": "흐름대로 3~8초마다"}
 
 
 def fill(template, **kw):
@@ -56,31 +61,39 @@ def copy_texts(cfg, dest):
 
 
 def cmd_new(a):
+    pre = presets.load(getattr(a, "preset", None))  # 직접 준 옵션 > 프리셋 > 기본값
     videos = [str(Path(v).resolve()) for v in a.video]
     info = fc.probe(videos[0])
     layout = a.layout
     if layout == "auto":
         layout = "cover" if info["width"] / info["height"] < 0.7 else "fit"
+    cut = a.cut or pre.get("cut", "minimal")
     cfg = {
         "name": a.name,
         "videos": videos,
         "situation": a.situation,
-        "style": str(Path(a.style or PKG / "assets" / "style.md").resolve()),
-        "rules": str(Path(a.rules or PKG / "assets" / "rules.md").resolve()),
-        "cut": a.cut,
+        "style": str(Path(a.style or pre.get("style") or PKG / "assets" / "style.md").resolve()),
+        "rules": str(Path(a.rules or pre.get("rules") or PKG / "assets" / "rules.md").resolve()),
+        "cut": cut,
         "layout": layout,
-        "length": a.length,
+        "frame": pre.get("frame", "blur") if layout == "fit" else "blur",
+        "length": a.length or pre.get("length", "15~30"),
         "model": a.model,
+        "preset": pre.get("name"),
+        "lang": pre.get("lang", "ko"),
+        "checks": pre.get("checks", {}),
+        "captions": pre.get("captions", {}),
         "cost": {},
     }
     save(cfg)
-    print(f"프로젝트 {a.name}: 영상 {len(videos)}개, 레이아웃 {layout}, 컷 {a.cut}")
+    print(f"프로젝트 {a.name}: 영상 {len(videos)}개, 레이아웃 {layout}, 컷 {cut}, 길이 {cfg['length']}초" + (f", 프리셋 {cfg['preset']}" if cfg["preset"] else ""))
     return cfg
 
 
 def cmd_prep(cfg):
     idx = source_sheets(cfg["videos"], wdir(cfg) / "plan")
     print(f"원본 시트 {len(idx)}장")
+    presets.after_prep(cfg, wdir(cfg))
 
 
 def revise(feedback, current):
@@ -134,6 +147,7 @@ def cmd_plan(cfg, feedback=None):
     plan["cuts"] = timeline.clamp(plan.get("cuts", []), durations)
     if not plan["cuts"]:
         raise RuntimeError("Claude가 쓸 구간을 하나도 고르지 않았습니다")
+    plan, meta = presets.after_plan(cfg, plan, meta, prompt, d, durations)
     (wdir(cfg) / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     record(cfg, "plan", meta, resumed=bool(sess))
     save(cfg)
@@ -148,7 +162,10 @@ def cmd_build(cfg, with_subs=True):
     """FilmCraft 프로젝트를 plan.json(+ subs.json)으로 새로 만든다."""
     plan = read_json(cfg, "plan.json")
     subs = (read_json(cfg, "subs.json") or {}).get("subs") if with_subs else None
-    duration = timeline.build(project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"), proxy_paths(cfg))
+    duration = timeline.build(
+        project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"), proxy_paths(cfg),
+        cfg.get("frame", "blur"), cfg.get("captions"), cfg.get("lang", "ko"),
+    )
     cfg["duration"] = duration
     cfg.pop("manual", None)  # 새로 만들었으니 편집 화면에서 손댄 내용은 없다
     if not with_subs:
@@ -190,7 +207,7 @@ def cmd_subs(cfg, feedback=None):
         idx = project_sheets(project_file(cfg), d)  # 자막은 입히지 않고 뽑는다
         copy_texts(cfg, d)
         shutil.copyfile(w / "plan.json", d / "plan.json")
-        prompt = fill("subs.txt", situation=cfg["situation"], duration=f"{cfg['duration']:.1f}", sheets=describe(idx))
+        prompt = fill("subs.txt", situation=cfg["situation"], duration=f"{cfg['duration']:.1f}", sheets=describe(idx), shape=caption_shape(cfg))
         if feedback:
             prompt += "\n\n" + revise(feedback, subs_now(cfg))
     (d / ("prompt_revise.txt" if feedback else "prompt.txt")).write_text(prompt, encoding="utf-8")
@@ -201,21 +218,36 @@ def cmd_subs(cfg, feedback=None):
     subs["subs"] = [s for s in subs["subs"] if float(s["t0"]) < end and str(s.get("text", "")).strip()]
     for s in subs["subs"]:
         s["t1"] = min(float(s["t1"]), end)
+    subs, meta = presets.after_subs(cfg, subs, meta, prompt, d)
     (w / "subs.json").write_text(json.dumps(subs, ensure_ascii=False, indent=1), encoding="utf-8")
     record(cfg, "subs", meta, resumed=bool(sess))
     save(cfg)
     print(f"2단계: 자막 {len(subs['subs'])}개, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림")
     for s in subs["subs"]:
-        print(f"  {float(s['t0']):>5.1f}~{float(s['t1']):>5.1f}  {s['text'].replace(chr(10), ' / ')}")
+        print(f"  {float(s['t0']):>5.1f}~{float(s['t1']):>5.1f}  {s.get('role', 'body'):<8} {s['text'].replace(chr(10), ' / ')}")
     cmd_apply_subs(load(cfg["name"]))
     return subs
+
+
+def caption_shape(cfg):
+    """자막 프롬프트의 [자막 모양] 설명. 프리셋이 역할을 쓰면 역할별 트랙 모양을 알려 준다."""
+    styles = timeline.role_styles(None, cfg.get("caption"), cfg.get("captions"))
+    if not cfg.get("preset"):
+        return f" - 자리: 화면 아래쪽 가운데. 한 줄에 공백 포함 {timeline.line_chars(styles['body'])}자 이내"
+    where = {"top": "위쪽", "middle": "가운데", "bottom": "아래쪽"}
+    lines = ["자막마다 \"role\"을 넣으세요. 역할마다 모양과 자리가 정해져 있습니다(편집 화면의 자막 트랙 하나씩):"]
+    for role, desc in (("title", "제목"), ("body", "본문"), ("reaction", "반응"), ("label", "라벨")):
+        st = styles[role]
+        lines.append(f" - {role}({desc}): 화면 {where.get(st['anchor'], st['anchor'])}, 한 줄에 공백 포함 {timeline.line_chars(st)}자 이내")
+    lines.append("같은 역할 자막끼리는 시간이 겹치면 안 됩니다(역할이 다르면 겹쳐도 됩니다). 규칙 파일의 y·size·색·효과·[[ ]] 지시는 무시하세요(모양은 고정).")
+    return "\n".join(lines)
 
 
 def cmd_apply_subs(cfg):
     """subs.json을 편집 프로젝트의 자막 트랙으로 넣는다(컷은 그대로)."""
     subs = (read_json(cfg, "subs.json") or {}).get("subs") or []
     fit = cfg["videos"][0] if cfg["layout"] == "fit" else None
-    timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"))
+    timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"), cfg.get("captions"), cfg.get("lang", "ko"))
     print(f"자막 {len(subs)}개를 편집 프로젝트에 넣음")
 
 
@@ -243,11 +275,12 @@ def main():
         p.add_argument("name")
         p.add_argument("--video", action="append", required=True)
         p.add_argument("--situation", required=True)
+        p.add_argument("--preset", choices=presets.names(), help="말투·규칙·기본값 묶음 (예: roblox_ko, roblox_en)")
         p.add_argument("--style")
         p.add_argument("--rules")
-        p.add_argument("--cut", choices=["minimal", "paced"], default="minimal")
+        p.add_argument("--cut", choices=list(CUT_RULES), help="기본 minimal (프리셋이 있으면 프리셋 값)")
         p.add_argument("--layout", choices=["auto", "cover", "fit"], default="auto")
-        p.add_argument("--length", default="15~30")
+        p.add_argument("--length", help="목표 길이(초), 예: 20~30. 기본 15~30 (프리셋이 있으면 프리셋 값)")
         p.add_argument("--model", default="claude-opus-5-5")
         if name == "all":
             p.add_argument("--no-render", action="store_true")

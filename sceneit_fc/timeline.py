@@ -2,6 +2,8 @@
 # 세로 1080x1920 30fps 시퀀스에 원본 구간을 바로 올리므로 따로 잘라 둔 영상이 없다.
 #   cover: V1에 원본을 화면에 꽉 채움
 #   fit  : V1에 같은 구간을 꽉 채우고 흐리게(배경), V2에 원본 전체가 보이게 맞춤
+#          frame="black"이면 배경 없이 V1에 원본 전체가 보이게 맞춤(위아래 검은 여백)
+# 자막은 역할(role)마다 자막 트랙 하나: 제목·본문·반응·라벨. 트랙마다 모양이 하나라 자막별 색·효과는 없다.
 import json
 from pathlib import Path
 
@@ -22,6 +24,32 @@ CAPTION = {
     "anchor": "bottom",
     "margin": 0.2,  # 아래에서 20%: 쇼츠·릴스 버튼에 덜 가린다
 }
+
+# 역할별 자막 트랙 모양(본문 CAPTION 위에 덮어쓴다). 프리셋 preset.json의 "captions"로 바꿀 수 있다.
+ROLES = {
+    "title": {"name": "제목", "size": 80, "anchor": "top", "margin": 0.06},  # 0초부터 끝까지 위쪽 고정
+    "body": {"name": "본문"},
+    "reaction": {"name": "반응", "size": 56, "anchor": "top", "margin": 0.38},  # 화면 위에서 약 40%: 캐릭터 머리 위쯤 짧은 반응
+    "label": {"name": "라벨", "size": 60, "anchor": "top", "margin": 0.2},  # 게임 이름 같은 라벨
+}
+
+
+def role_styles(fit_video=None, caption=None, overrides=None):
+    """역할 → captions.setStyle 값. caption은 본문(과 공통) 덮어쓰기, overrides는 {역할: {...}}."""
+    out = {}
+    for role, extra in ROLES.items():
+        st = {**CAPTION, **(caption or {})}
+        if role == "body" and fit_video:
+            st["margin"] = fit_margin(fit_video)
+        st.update({k: v for k, v in extra.items() if k != "name"})
+        st.update((overrides or {}).get(role, {}))
+        out[role] = st
+    return out
+
+
+def line_chars(style):
+    """한 줄에 들어가는 글자 수(한글 기준). 실측: 크기 72에서 9자를 넘으면 저절로 줄이 바뀐다."""
+    return max(3, int(9 * 72 / float(style.get("size", 72))))
 
 
 def clamp(cuts, durations):
@@ -65,11 +93,12 @@ def fit_margin(video):
     return round(max(0.03, 1 - bottom - 0.058 - 0.13 - 0.02), 3)
 
 
-def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None):
+def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None, frame_style="blur", overrides=None, lang="ko"):
     """프로젝트 파일을 새로 만든다. 완성본 길이(초)를 돌려준다."""
     project = Path(project)
     project.unlink(missing_ok=True)
     fit = layout == "fit"
+    blur = fit and frame_style != "black"
 
     # 1) 원본 가져오기 + 시퀀스 + 컷을 차례로 올리기. 새 프로젝트에서 처음 가져온 원본은 item 1, 2, ...
     steps = [
@@ -81,7 +110,7 @@ def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None):
     for c in cuts:
         n = max(1, round((c["t1"] - c["t0"]) * FPS))
         base = {"item": c["src"] + 1, "frame": frame, "insert": False, "sourceIn": {"seconds": c["t0"]}, "duration": {"seconds": n / FPS}}
-        if fit:
+        if blur:
             steps.append(("timeline.place", {**base, "track": "V1", "audio": False}))
             steps.append(("timeline.place", {**base, "track": "V2", "audioTrack": "A1"}))
         else:
@@ -96,8 +125,8 @@ def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None):
     tracks = {t["name"]: sorted(t["items"], key=lambda it: it["startFrame"]) for t in seq["video"]}
     v1 = [it["clip"] for it in tracks.get("Video 1", [])]
     v2 = [it["clip"] for it in tracks.get("Video 2", [])]
-    steps = [("clip.fillFrame", {"clips": v1})]
-    if fit:
+    steps = [("clip.fillFrame" if not fit or blur else "clip.fitToFrame", {"clips": v1})]
+    if blur:
         steps += [("clip.fitToFrame", {"clips": v2}), ("effects.apply", {"clips": v1, "effect": "gaussian_blur"})]
         for clip in v1:
             steps.append(("effects.setParam", {"clip": clip, "effect": "gaussian_blur", "param": "blurriness", "value": BLUR}))
@@ -105,7 +134,7 @@ def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None):
     fc.run(steps, project=project, save=True)
     attach_proxies(project, proxies)
     if subs:
-        set_captions(project, subs, videos[0] if fit else None, caption)
+        set_captions(project, subs, videos[0] if fit else None, caption, overrides, lang)
     return frame / FPS
 
 
@@ -121,14 +150,23 @@ def duration(project):
     return fc.inspect_sequence(project)["durationFrames"] / FPS
 
 
-def set_captions(project, subs, fit_video=None, caption=None):
-    """프로젝트의 자막 트랙을 subs로 바꾼다. 컷 등 나머지는 그대로 둔다(편집 화면에서 손댄 내용 유지)."""
+def set_captions(project, subs, fit_video=None, caption=None, overrides=None, lang="ko"):
+    """프로젝트의 자막 트랙을 subs로 바꾼다(역할마다 트랙 하나). 컷 등 나머지는 그대로 둔다(편집 화면에서 손댄 내용 유지)."""
     project = Path(project)
     old = json.loads(fc.call(["exec", "captions.list"], project=project)).get("tracks", [])
     steps = [("captions.deleteTrack", {"track": t["id"]}) for t in old]
-    path = project.with_suffix(".srt")
-    path.write_text(srt(subs), encoding="utf-8")
-    style = {**CAPTION, **({"margin": fit_margin(fit_video)} if fit_video else {}), **(caption or {})}
-    steps.append(("captions.import", {"path": str(path), "name": "자막", "language": "ko"}))
-    steps.append(("captions.setStyle", {"track": "C1", **style}))
+    names = {}
+    for role in ROLES:
+        mine = [s for s in subs if (s.get("role") if s.get("role") in ROLES else "body") == role]
+        if not mine:
+            continue
+        path = project.with_name(f"{project.stem}.{role}.srt")
+        path.write_text(srt(mine), encoding="utf-8")
+        names[ROLES[role]["name"]] = role
+        steps.append(("captions.import", {"path": str(path), "name": ROLES[role]["name"], "language": lang}))
     fc.run(steps, project=project, save=True)
+    styles = role_styles(fit_video, caption, overrides)
+    tracks = json.loads(fc.call(["exec", "captions.list"], project=project)).get("tracks", [])
+    steps = [("captions.setStyle", {"track": t["id"], **styles[names[t["name"]]]}) for t in tracks if t["name"] in names]
+    if steps:
+        fc.run(steps, project=project, save=True)

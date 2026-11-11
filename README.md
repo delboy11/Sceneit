@@ -58,7 +58,27 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 |---|---|
 | `--cut` | `minimal` 원본 흐름 유지(기본) / `paced` 짧은 컷으로 재구성 |
 | `--layout` | `auto`(기본) / `cover` 세로로 꽉 채움 / `fit` 가운데 + 흐린 배경 |
-| `--length` | 목표 길이(초), 기본 `15~30` |
+| `--preset` | `roblox_ko` / `roblox_en` (아래) |
+| `--length` | 목표 길이(초), 기본 `15~30` (프리셋이 있으면 프리셋 값) |
+
+## 프리셋
+
+채팅 화면의 새 프로젝트 양식이나 `--preset`으로 고릅니다. 말투(style.md)·규칙(rules.md)·기본값·자막 트랙 모양·자동 검사를 한 번에 정합니다.
+`roblox_ko`·`roblox_en`은 2026-11 인스타 로블록스 릴스 조사 결과로, [Sceneit](https://github.com/delboy11/Sceneit)에서 옮겨 왔습니다.
+
+| | roblox_ko | roblox_en |
+|---|---|---|
+| 길이 | 20~30초 | 45~60초 |
+| 컷 | `rhythm`: 10~20초마다 장면 전환 | `flow`: 흐름대로 3~8초마다 |
+| 화면 | 가로 원본은 가운데 + 검은 여백 | 같음 |
+| 자동 검사 | 길이, 장면 전환 리듬, 본문 자막 75% 이상·3초 넘는 빈 구간, 제목 점검 | 길이 |
+
+- 검사에 걸리면 문제 목록을 붙여 같은 Claude 대화로 한 번 다시 만들게 하고, 문제가 더 적은 쪽을 씁니다. 결과는 채팅 카드에 나옵니다.
+- 자막은 역할마다 FilmCraft 자막 트랙 하나로 들어갑니다: **제목**(위쪽 고정 큰 글씨), **본문**(아래쪽, `roblox_en`은 가운데 큰 글씨), **반응**(화면 40%쯤 작은 글씨), **라벨**.
+  트랙마다 모양이 하나라서, Sceneit판에 있던 자막별 색(노란 펀치라인, 화자별 색), 배경 박스, 등장 효과는 없습니다.
+- 인스타 설명란(해시태그 포함)을 `work/<이름>/caption.txt`와 채팅 카드에 남깁니다.
+- 장면 전환은 ffmpeg 대신 FilmCraft의 Scene Edit Detection(민감도 50)으로 셉니다. 로블록스 테스트 영상 2개에서 실제 컷 경계를 오탐 없이 찾았고,
+  조사 때 쓴 ffmpeg 기준(scene > 0.35)은 대부분 놓쳤습니다. 그래서 조사에서 나온 "10~20초마다 한 번" 기준은 실제보다 느슨하게 잡혔을 수 있습니다.
 
 ## 파일
 
@@ -71,7 +91,9 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 | `sceneit_fc/run.py` | 단계별 명령줄 |
 | `sceneit_fc/app.py`, `web/index.html` | 채팅 편집 화면 (FilmCraft 웹 편집기 끼워 넣기, 저장 받기) |
 | `sceneit_fc/prompts/` | 컷·자막·수정 프롬프트 |
-| `sceneit_fc/assets/` | 기본 말투(style.md)·자막 규칙(rules.md) |
+| `sceneit_fc/assets/` | 기본 말투(style.md)·자막 규칙(rules.md)·자막 폰트 |
+| `sceneit_fc/presets/`, `presets.py`, `checks.py`, `scenes.py` | 프리셋, 자동 검사, 장면 전환 감지 |
+| `tests/` | 검사·프리셋 흐름 테스트 (`python -m unittest discover -s tests`) |
 
 ## 알아 둘 점
 

@@ -54,6 +54,9 @@ select { max-width: 220px; }
 .t { color: var(--dim); font-variant-numeric: tabular-nums; }
 .meta { margin-top: 6px; color: var(--faint); font-size: 11.5px; white-space: normal; }
 .hl { color: var(--hi); }
+.tag { display: inline-block; font-size: 10.5px; padding: 0 5px; margin-right: 5px; border-radius: 4px; background: var(--line); color: var(--dim); vertical-align: 1px; }
+.warn { color: var(--hi); }
+.capbox { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: var(--bg); white-space: pre-wrap; font-size: 12px; }
 .busy { align-self: flex-start; display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: 13px; }
 .spin { width: 14px; height: 14px; flex: none; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -117,6 +120,9 @@ a { color: var(--accent); }
       <input type="file" id="file" accept="video/*,.mov,.mp4,.m4v" multiple hidden>
       <label>이름<input type="text" id="fname" placeholder="예: 한강 자전거"></label>
       <label>상황 한 줄<textarea id="fsit" placeholder="주말에 친구들과 한강에서 자전거를 탔다 (자막 문구를 직접 적어도 돼요)"></textarea></label>
+      <label>프리셋
+        <select id="fpreset"><option value="">기본</option></select>
+      </label>
       <div class="two">
         <label>컷 방식
           <select id="fcut"><option value="minimal">원본 흐름 유지</option><option value="paced">짧은 컷으로 재구성</option></select>
@@ -145,7 +151,8 @@ const enc = encodeURIComponent;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmt = (n) => Number(n || 0).toFixed(1);
 const ORDER = ["cut", "subs", "done"];
-const CUT = { minimal: "원본 흐름 유지", paced: "짧은 컷" };
+let CUT = { minimal: "원본 흐름 유지", paced: "짧은 컷" }, PRESETS = [];
+const ROLE = { title: "제목", reaction: "반응", label: "라벨" };
 const LAYOUT = { cover: "꽉 채움", fit: "가운데+흐린 배경" };
 const PH = {
   cut: "컷에서 고칠 점을 말해 주세요.\n예) 앞에 흔들리는 부분 빼 줘 / 자전거 장면 더 길게",
@@ -222,13 +229,20 @@ const since = () => {
 const hl = (t) => esc(t).replace(/\[\[(.+?)\]\]/g, '<span class="hl">$1</span>').replace(/\n/g, " / ");
 const cost = (d) => (d.cost ? `$${d.cost.toFixed(2)} · ` : "") + (d.seconds ? `${Math.round(d.seconds)}초 걸림` : "");
 
+function checksHtml(c) {
+  if (!c) return "";
+  const p = c.problems || [];
+  if (!p.length) return `<div class="meta">자동 검사 통과${c.retried ? " (한 번 다시 고침)" : ""}</div>`;
+  return `<div class="meta warn">자동 검사에서 남은 문제 ${p.length}개${c.retried ? " (한 번 다시 고쳤는데도)" : ""}:<br>${p.map(esc).join("<br>")}</div>`;
+}
+
 function msgHtml(m) {
   const d = m.data || {};
   if (m.role === "note") return `<div class="msg note">${esc(m.text)}</div>`;
   if (m.role === "error") return `<div class="msg error">${esc(m.text)}</div>`;
   if (m.role === "user") {
     const extra = m.kind === "start"
-      ? `<div class="meta">${esc(d.files)} · ${CUT[d.cut] || d.cut} · ${LAYOUT[d.layout] || d.layout} · ${esc(d.length)}초</div>` : "";
+      ? `<div class="meta">${d.preset ? esc(d.preset) + " · " : ""}${esc(d.files)} · ${esc(CUT[d.cut] || d.cut)} · ${d.layout === "fit" && d.frame === "black" ? "가운데+검은 여백" : LAYOUT[d.layout] || d.layout} · ${esc(d.length)}초</div>` : "";
     return `<div class="msg user">${esc(m.text)}${extra}</div>`;
   }
   let card = "";
@@ -236,11 +250,12 @@ function msgHtml(m) {
     const multi = d.cuts.some((c) => c.src > 0);
     card = `<div class="card">${d.cuts.map((c) =>
       `<div class="row" title="${esc(c.why)}"><span class="t">${multi ? "v" + c.src + " " : ""}${fmt(c.t0)}–${fmt(c.t1)}</span><span>${esc(c.scene)}</span></div>`).join("")}
-      <div class="meta">컷 ${d.cuts.length}개 · 완성 ${fmt(d.duration)}초 · ${cost(d)}</div></div>`;
+      <div class="meta">컷 ${d.cuts.length}개 · 완성 ${fmt(d.duration)}초 · ${cost(d)}</div>${checksHtml(d.checks)}</div>`;
   } else if (m.kind === "subs") {
     card = `<div class="card">${d.subs.map((s) =>
-      `<div class="row"><span class="t">${fmt(s.t0)}–${fmt(s.t1)}</span><span>${hl(s.text)}</span></div>`).join("")}
-      <div class="meta">자막 ${d.subs.length}개 · ${cost(d)}</div></div>`;
+      `<div class="row"><span class="t">${fmt(s.t0)}–${fmt(s.t1)}</span><span>${ROLE[s.role] ? `<span class="tag">${ROLE[s.role]}</span>` : ""}${hl(s.text)}</span></div>`).join("")}
+      <div class="meta">자막 ${d.subs.length}개 · ${cost(d)}</div>${checksHtml(d.checks)}
+      ${d.caption ? `<div class="meta">인스타 설명란</div><div class="capbox">${esc(d.caption)}</div>` : ""}</div>`;
   } else if (m.kind === "done") {
     const url = `/api/projects/${enc(cur)}/video?t=${m.t}`;
     card = `<video class="result" controls preload="metadata" src="${url}"></video><div class="meta"><a href="${url}" download>mp4 받기</a></div>`;
@@ -516,7 +531,7 @@ $("form").addEventListener("submit", async (e) => {
       method: "POST",
       body: JSON.stringify({
         name, situation, files: picked.map((f) => f.name),
-        cut: $("fcut").value, layout: $("flayout").value, length: $("flen").value.trim(),
+        preset: $("fpreset").value, cut: $("fcut").value, layout: $("flayout").value, length: $("flen").value.trim(),
       }),
     });
     picked = []; $("files").innerHTML = ""; $("fname").value = ""; $("fsit").value = ""; fmsg("");
@@ -528,6 +543,22 @@ $("form").addEventListener("submit", async (e) => {
     $("go").disabled = false;
   }
 });
+
+async function loadPresets() {
+  try {
+    const j = await api("/api/presets");
+    PRESETS = j.presets; CUT = j.cuts;
+    $("fcut").innerHTML = Object.entries(CUT).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+    $("fpreset").innerHTML = PRESETS.map((p) => `<option value="${esc(p.name)}">${esc(p.name ? p.name + " — " + p.label : p.label)}</option>`).join("");
+  } catch (e) { console.error(e); }
+}
+$("fpreset").onchange = () => {
+  const p = PRESETS.find((x) => x.name === $("fpreset").value);
+  if (!p) return;
+  if (p.cut) $("fcut").value = p.cut;
+  if (p.length) $("flen").value = p.length;
+};
+loadPresets();
 
 $("proj").onchange = () => ($("proj").value ? openProject($("proj").value) : showForm());
 $("newBtn").onclick = showForm;
