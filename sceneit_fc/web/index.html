@@ -120,9 +120,14 @@ a { color: var(--accent); }
       <input type="file" id="file" accept="video/*,.mov,.mp4,.m4v" multiple hidden>
       <label>이름<input type="text" id="fname" placeholder="예: 한강 자전거"></label>
       <label>상황 한 줄<textarea id="fsit" placeholder="주말에 친구들과 한강에서 자전거를 탔다 (자막 문구를 직접 적어도 돼요)"></textarea></label>
-      <label>프리셋
-        <select id="fpreset"><option value="">기본</option></select>
-      </label>
+      <div class="two">
+        <label>프리셋
+          <select id="fpreset"><option value="">기본</option></select>
+        </label>
+        <label>자막 스타일
+          <select id="flook"><option value="auto">자동 (Claude가 고름)</option></select>
+        </label>
+      </div>
       <div class="two">
         <label>컷 방식
           <select id="fcut"><option value="minimal">원본 흐름 유지</option><option value="paced">짧은 컷으로 재구성</option></select>
@@ -250,7 +255,7 @@ function msgHtml(m) {
     const multi = d.cuts.some((c) => c.src > 0);
     card = `<div class="card">${d.cuts.map((c) =>
       `<div class="row" title="${esc(c.why)}"><span class="t">${multi ? "v" + c.src + " " : ""}${fmt(c.t0)}–${fmt(c.t1)}</span><span>${esc(c.scene)}</span></div>`).join("")}
-      <div class="meta">컷 ${d.cuts.length}개 · 완성 ${fmt(d.duration)}초 · ${cost(d)}</div>${checksHtml(d.checks)}</div>`;
+      <div class="meta">컷 ${d.cuts.length}개 · 완성 ${fmt(d.duration)}초${d.look ? " · 자막 스타일 " + esc(d.look) : ""} · ${cost(d)}</div>${checksHtml(d.checks)}</div>`;
   } else if (m.kind === "subs") {
     card = `<div class="card">${d.subs.map((s) =>
       `<div class="row"><span class="t">${fmt(s.t0)}–${fmt(s.t1)}</span><span>${ROLE[s.role] ? `<span class="tag">${ROLE[s.role]}</span>` : ""}${hl(s.text)}</span></div>`).join("")}
@@ -372,7 +377,8 @@ async function fcLoad() {
     }
     // 웹 FilmCraft에는 한글 폰트가 없어서 자막이 네모로 나온다. 폰트를 넣은 템플릿을 한 번 적용해 등록한다.
     fcNote("자막 폰트 넣는 중");
-    const ft = await fw.importUrl("/api/fonts.fcgt", "sceneit-fonts.fcgt");
+    const look = st.look || "";
+    const ft = await fw.importUrl(`/api/fonts.fcgt?look=${enc(look)}`, `sceneit-fonts-${look || "basic"}.fcgt`);
     await fw.execute("file.newSequence", { name: "fonts", width: 1080, height: 1920, fps: 30 });
     await fw.execute("graphics.template.apply", { template: ft.paths[0] });
     const res = await fetch(`/api/projects/${enc(name)}/fcproj?t=${Date.now()}`);
@@ -532,6 +538,7 @@ $("form").addEventListener("submit", async (e) => {
       body: JSON.stringify({
         name, situation, files: picked.map((f) => f.name),
         preset: $("fpreset").value, cut: $("fcut").value, layout: $("flayout").value, length: $("flen").value.trim(),
+        look: $("flook").value,
       }),
     });
     picked = []; $("files").innerHTML = ""; $("fname").value = ""; $("fsit").value = ""; fmsg("");
@@ -550,6 +557,7 @@ async function loadPresets() {
     PRESETS = j.presets; CUT = j.cuts;
     $("fcut").innerHTML = Object.entries(CUT).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
     $("fpreset").innerHTML = PRESETS.map((p) => `<option value="${esc(p.name)}">${esc(p.name ? p.name + " — " + p.label : p.label)}</option>`).join("");
+    $("flook").innerHTML = (j.looks || []).map((l) => `<option value="${esc(l.name)}">${esc(l.label)}</option>`).join("");
   } catch (e) { console.error(e); }
 }
 $("fpreset").onchange = () => {

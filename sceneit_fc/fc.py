@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TICKS = 254_016_000_000  # FilmCraft 시간 단위: 1초 = 이 만큼의 tick
 DATA = ROOT / "work" / ".filmcraft"  # 사용자 FilmCraft 설정과 섞이지 않게 따로 둔다
 APP_ID = "ai.storyteller.filmcraft"
-FONTS = ROOT / "sceneit_fc" / "assets" / "fonts"  # 자막 폰트(OFL). 서버 CLI와 웹 편집 화면이 같은 폰트를 쓴다
+FONTS = ROOT / "sceneit_fc" / "assets" / "fonts"  # 자막 폰트(라이선스는 같은 폴더). 서버 CLI와 웹 편집 화면이 같은 폰트를 쓴다
 # CLI는 $HOME/Library/Fonts 도 폰트 폴더로 읽는다. CLI를 띄울 때만 HOME을 여기로 바꿔 시스템에 설치하지 않고 쓴다.
 FONT_HOME = DATA / "home"
 
@@ -27,17 +27,21 @@ def font_env():
     return {**os.environ, "HOME": str(FONT_HOME)}
 
 
-def font_template():
+def font_template(look=None):
     """웹 FilmCraft에는 한글 폰트가 없다. 폰트를 넣은 그래픽 템플릿(.fcgt)을 적용하면 그 폰트가 등록되므로,
-    편집 화면이 열릴 때 이 템플릿을 한 번 적용한다."""
-    out = DATA / "sceneit-fonts.fcgt"
-    files = sorted(FONTS.glob("*.[ot]tf"))
-    if out.exists() and all(out.stat().st_mtime >= f.stat().st_mtime for f in files):
+    편집 화면이 열릴 때 이 템플릿을 한 번 적용한다. 폰트가 크니 기본 폰트 + 그 프로젝트의 자막 스타일(look) 폰트만 넣는다."""
+    from . import looks
+
+    reg = looks.fonts()
+    files = sorted(looks.files_for(look))
+    out = DATA / f"sceneit-fonts-{look or 'basic'}.fcgt"
+    deps = files + [looks.FONTS / "fonts.json"]
+    if out.exists() and all(out.stat().st_mtime >= f.stat().st_mtime for f in deps):
         return out
     t = json.loads((ROOT / "sceneit_fc" / "assets" / "font-template.json").read_text(encoding="utf-8"))
     t["resources"] = {
         "fonts": [
-            {"family": f.stem.split("-")[0], "style": f.stem.split("-")[-1], "license": "OFL-1.1", "file": f.name, "data": base64.b64encode(f.read_bytes()).decode()}
+            {"family": reg[f.name]["family"], "style": reg[f.name]["style"], "license": reg[f.name]["license"], "file": f.name, "data": base64.b64encode(f.read_bytes()).decode()}
             for f in files
         ]
     }

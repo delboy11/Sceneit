@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import fc, presets, run
+from . import fc, looks, presets, run
 
 WEB = run.PKG / "web"
 FC_WEB = run.ROOT / "bin" / "filmcraft-web"  # FilmCraft 웹 빌드(왼쪽 편집 화면). scripts/get_filmcraft.py 가 받는다
@@ -139,7 +139,7 @@ def job_cut(name, feedback=None):
     cfg = set_stage(name, "cut", bump=True)
     cuts = [{k: c.get(k) for k in ("src", "t0", "t1", "scene", "why")} for c in plan["cuts"]]
     text = plan.get("reply") or f"컷 {len(cuts)}개로 {cfg['duration']:.1f}초 영상을 만들었어요."
-    post(name, "ai", text, kind="cut", data={"cuts": cuts, "duration": cfg["duration"], "checks": plan.get("checks"), **spent(cfg, "plan")})
+    post(name, "ai", text, kind="cut", data={"cuts": cuts, "duration": cfg["duration"], "checks": plan.get("checks"), "look": looks.label(cfg.get("look")), **spent(cfg, "plan")})
 
 
 def job_subs(name, feedback=None):
@@ -175,6 +175,8 @@ def state(name):
         "name": name,
         "stage": cfg.get("stage", "cut"),
         "preset": cfg.get("preset"),
+        "look": cfg.get("look"),
+        "look_label": looks.label(cfg.get("look")),
         "rev": cfg.get("rev", 0),
         "spent": cfg.get("spent", 0),
         "ready": {"cut": (d / "edit.fcproj").exists(), "subs": (d / "subs.json").exists(), "preview": (d / "preview.mp4").exists()},
@@ -210,7 +212,9 @@ def preset_list():
     for n in presets.names():
         p = presets.load(n)
         items.append({"name": n, "label": p.get("about", n), "cut": p.get("cut"), "length": p.get("length"), "frame": p.get("frame")})
-    return {"presets": items, "cuts": run.CUT_LABELS}
+    looks_list = [{"name": "auto", "label": "자동 (Claude가 고름)"}, {"name": "basic", "label": "기본"}]
+    looks_list += [{"name": n, "label": looks.label(n)} for n in looks.names()]
+    return {"presets": items, "cuts": run.CUT_LABELS, "looks": looks_list}
 
 
 @app.get("/api/projects/{name}")
@@ -257,6 +261,7 @@ def create(body: dict):
         layout=body.get("layout") if body.get("layout") in ("auto", "cover", "fit") else "auto",
         length=str(body.get("length") or "").strip() or None,
         model=body.get("model") or "claude-opus-5-5",
+        look=body.get("look") if body.get("look") in ("auto", "basic", *looks.names()) else "auto",
     )
     try:
         cfg = run.cmd_new(a)
@@ -355,8 +360,8 @@ def source(name: str, i: int):
 
 
 @app.get("/api/fonts.fcgt")
-def fonts_template():
-    return FileResponse(fc.font_template(), media_type="application/json")
+def fonts_template(look: str = ""):
+    return FileResponse(fc.font_template(look if look in looks.names() else None), media_type="application/json")
 
 
 @app.get("/api/projects/{name}/proxy/{i}")

@@ -4,7 +4,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from . import ai, fc, presets, timeline
+from . import ai, fc, looks, presets, timeline
 from .sheets import describe, project_sheets, source_sheets
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -85,6 +85,9 @@ def cmd_new(a):
         "captions": pre.get("captions", {}),
         "cost": {},
     }
+    look = getattr(a, "look", None) or "auto"  # auto: Claude가 컷을 고를 때 고름 / basic: 나눔고딕 / 그 밖: looks.json 이름
+    cfg["look_auto"] = look == "auto"
+    cfg["look"] = look if look in looks.names() else None
     save(cfg)
     print(f"프로젝트 {a.name}: 영상 {len(videos)}개, 레이아웃 {layout}, 컷 {cut}, 길이 {cfg['length']}초" + (f", 프리셋 {cfg['preset']}" if cfg["preset"] else ""))
     return cfg
@@ -138,7 +141,8 @@ def cmd_plan(cfg, feedback=None):
     else:
         idx = json.loads((d / "index.json").read_text())
         copy_texts(cfg, d)
-        prompt = fill("plan.txt", situation=cfg["situation"], sheets=describe(idx), length=cfg["length"], cut_rule=CUT_RULES[cfg["cut"]])
+        look_rule = looks.prompt_rule() if cfg.get("look_auto") else ""
+        prompt = fill("plan.txt", situation=cfg["situation"], sheets=describe(idx), length=cfg["length"], cut_rule=CUT_RULES[cfg["cut"]], look_rule=look_rule)
         if feedback:
             prompt += "\n\n" + revise(feedback, now(cfg, "plan.json"))
     (d / ("prompt_revise.txt" if feedback else "prompt.txt")).write_text(prompt, encoding="utf-8")
@@ -148,11 +152,13 @@ def cmd_plan(cfg, feedback=None):
     if not plan["cuts"]:
         raise RuntimeError("Claude가 쓸 구간을 하나도 고르지 않았습니다")
     plan, meta = presets.after_plan(cfg, plan, meta, prompt, d, durations)
+    if cfg.get("look_auto") and plan.get("look") in looks.names():
+        cfg["look"] = plan["look"]
     (wdir(cfg) / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     record(cfg, "plan", meta, resumed=bool(sess))
     save(cfg)
     total = sum(c["t1"] - c["t0"] for c in plan["cuts"])
-    print(f"1단계: 컷 {len(plan['cuts'])}개, {total:.1f}초, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림")
+    print(f"1단계: 컷 {len(plan['cuts'])}개, {total:.1f}초, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림, 자막 스타일 {looks.label(cfg.get('look'))}")
     for c in plan["cuts"]:
         print(f"  v{c['src']} {c['t0']:>6.1f}~{c['t1']:>6.1f}  {c.get('scene', '')}")
     return plan
@@ -164,7 +170,7 @@ def cmd_build(cfg, with_subs=True):
     subs = (read_json(cfg, "subs.json") or {}).get("subs") if with_subs else None
     duration = timeline.build(
         project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"), proxy_paths(cfg),
-        cfg.get("frame", "blur"), cfg.get("captions"), cfg.get("lang", "ko"),
+        cfg.get("frame", "blur"), caption_overrides(cfg), cfg.get("lang", "ko"),
     )
     cfg["duration"] = duration
     cfg.pop("manual", None)  # 새로 만들었으니 편집 화면에서 손댄 내용은 없다
@@ -229,9 +235,14 @@ def cmd_subs(cfg, feedback=None):
     return subs
 
 
+def caption_overrides(cfg):
+    """역할별 자막 모양 = 자막 스타일 묶음(폰트) 위에 프리셋 모양(크기·자리)."""
+    return looks.merge(cfg.get("look"), cfg.get("captions"))
+
+
 def caption_shape(cfg):
     """자막 프롬프트의 [자막 모양] 설명. 프리셋이 역할을 쓰면 역할별 트랙 모양을 알려 준다."""
-    styles = timeline.role_styles(None, cfg.get("caption"), cfg.get("captions"))
+    styles = timeline.role_styles(None, cfg.get("caption"), caption_overrides(cfg))
     if not cfg.get("preset"):
         return f" - 자리: 화면 아래쪽 가운데. 한 줄에 공백 포함 {timeline.line_chars(styles['body'])}자 이내"
     where = {"top": "위쪽", "middle": "가운데", "bottom": "아래쪽"}
@@ -247,7 +258,7 @@ def cmd_apply_subs(cfg):
     """subs.json을 편집 프로젝트의 자막 트랙으로 넣는다(컷은 그대로)."""
     subs = (read_json(cfg, "subs.json") or {}).get("subs") or []
     fit = cfg["videos"][0] if cfg["layout"] == "fit" else None
-    timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"), cfg.get("captions"), cfg.get("lang", "ko"))
+    timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"), caption_overrides(cfg), cfg.get("lang", "ko"))
     print(f"자막 {len(subs)}개를 편집 프로젝트에 넣음")
 
 
@@ -282,6 +293,7 @@ def main():
         p.add_argument("--layout", choices=["auto", "cover", "fit"], default="auto")
         p.add_argument("--length", help="목표 길이(초), 예: 20~30. 기본 15~30 (프리셋이 있으면 프리셋 값)")
         p.add_argument("--model", default="claude-opus-5-5")
+        p.add_argument("--look", choices=["auto", "basic", *looks.names()], default="auto", help="자막 스타일 묶음. auto면 Claude가 컷을 고를 때 고름")
         if name == "all":
             p.add_argument("--no-render", action="store_true")
     for step in [*STEPS, *EXTRA]:

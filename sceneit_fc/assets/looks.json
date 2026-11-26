@@ -1,0 +1,32 @@
+{
+ "cute": {
+  "label": "귀여움",
+  "when": "귀여운 캐릭터, 촉감·힐링 맵, 소소하고 웃긴 일상, 아이·동물",
+  "roles": {
+   "title": {"font": "Cafe24 Ssurround", "fontStyle": "Bold"},
+   "body": {"font": "Jua", "fontStyle": "Regular"},
+   "reaction": {"font": "Jua", "fontStyle": "Regular"},
+   "label": {"font": "Jua", "fontStyle": "Regular"}
+  }
+ },
+ "punch": {
+  "label": "박력",
+  "when": "대결·승부·역전, 빠른 액션, 도전과 실패, 강한 반응이 중심",
+  "roles": {
+   "title": {"font": "Black Han Sans", "fontStyle": "Regular"},
+   "body": {"font": "Gmarket Sans TTF", "fontStyle": "Bold"},
+   "reaction": {"font": "Black Han Sans", "fontStyle": "Regular"},
+   "label": {"font": "Gmarket Sans TTF", "fontStyle": "Bold"}
+  }
+ },
+ "clean": {
+  "label": "깔끔",
+  "when": "공략·팁·정보 전달, 설명이 많고 차분한 영상",
+  "roles": {
+   "title": {"font": "Pretendard", "fontStyle": "Black"},
+   "body": {"font": "Pretendard", "fontStyle": "Bold"},
+   "reaction": {"font": "Pretendard", "fontStyle": "Bold"},
+   "label": {"font": "Pretendard", "fontStyle": "Bold"}
+  }
+ }
+}

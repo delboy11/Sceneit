@@ -7,13 +7,13 @@
 import json
 from pathlib import Path
 
-from . import fc
+from . import fc, looks
 
 W, H, FPS = 1080, 1920, 30
 BLUR = 80
 
 CAPTION = {
-    "font": "NanumGothic",  # sceneit_fc/assets/fonts (웹 편집 화면에도 같은 폰트를 넣는다)
+    "font": "NanumGothic",  # sceneit_fc/assets/fonts (웹 편집 화면에도 같은 폰트를 넣는다). 자막 스타일 묶음(looks)이 역할별로 바꾼다
     "fontStyle": "Bold",
     "size": 72,
     "color": "#ffffff",
@@ -28,7 +28,7 @@ CAPTION = {
 # 역할별 자막 트랙 모양(본문 CAPTION 위에 덮어쓴다). 프리셋 preset.json의 "captions"로 바꿀 수 있다.
 ROLES = {
     "title": {"name": "제목", "size": 80, "anchor": "top", "margin": 0.06},  # 0초부터 끝까지 위쪽 고정
-    "body": {"name": "본문"},
+    "body": {"name": "본문", "size": 60},  # 72는 화면을 너무 덮어서 줄였다(2026-11-19)
     "reaction": {"name": "반응", "size": 56, "anchor": "top", "margin": 0.38},  # 화면 위에서 약 40%: 캐릭터 머리 위쯤 짧은 반응
     "label": {"name": "라벨", "size": 60, "anchor": "top", "margin": 0.2},  # 게임 이름 같은 라벨
 }
@@ -38,18 +38,21 @@ def role_styles(fit_video=None, caption=None, overrides=None):
     """역할 → captions.setStyle 값. caption은 본문(과 공통) 덮어쓰기, overrides는 {역할: {...}}."""
     out = {}
     for role, extra in ROLES.items():
+        mine = (overrides or {}).get(role, {})
         st = {**CAPTION, **(caption or {})}
-        if role == "body" and fit_video:
-            st["margin"] = fit_margin(fit_video)
         st.update({k: v for k, v in extra.items() if k != "name"})
-        st.update((overrides or {}).get(role, {}))
+        st.update(mine)
+        if role == "body" and fit_video and "margin" not in mine and st.get("anchor") == "bottom":
+            st["margin"] = fit_margin(fit_video, float(st.get("size", 72)))
         out[role] = st
     return out
 
 
 def line_chars(style):
-    """한 줄에 들어가는 글자 수(한글 기준). 실측: 크기 72에서 9자를 넘으면 저절로 줄이 바뀐다."""
-    return max(3, int(9 * 72 / float(style.get("size", 72))))
+    """한 줄에 들어가는 글자 수(한글 기준). 실측: 나눔고딕 Bold 크기 72에서 9자를 넘으면 저절로 줄이 바뀐다.
+    다른 폰트는 글자 폭 비율로 잰 값(assets/fonts/fonts.json의 chars72)을 쓴다."""
+    per72 = looks.chars72(style.get("font"), style.get("fontStyle"))
+    return max(3, int(per72 * 72 / float(style.get("size", 72))))
 
 
 def clamp(cuts, durations):
@@ -85,12 +88,13 @@ def srt(subs):
     return "\n".join(blocks)
 
 
-def fit_margin(video):
+def fit_margin(video, size=72.0):
     """fit 레이아웃에서 자막이 영상 아래 흐린 배경에 들어가는 아래 여백.
-    실측(크기 72): 자막 아래끝 = 1 - margin - 0.058, 두 줄 높이 약 0.13 (화면 높이 비율)."""
+    실측(크기 72): 자막 아래끝 = 1 - margin - 0.058, 두 줄 높이 약 0.13 (화면 높이 비율). 다른 크기는 비례로 줄인다."""
     info = fc.probe(video)
+    k = size / 72
     bottom = 0.5 + min(1.0, W * info["height"] / info["width"] / H) / 2
-    return round(max(0.03, 1 - bottom - 0.058 - 0.13 - 0.02), 3)
+    return round(max(0.03, 1 - bottom - 0.058 * k - 0.13 * k - 0.02), 3)
 
 
 def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None, frame_style="blur", overrides=None, lang="ko"):
