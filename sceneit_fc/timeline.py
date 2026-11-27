@@ -30,7 +30,7 @@ ROLES = {
     "title": {"name": "제목", "size": 80, "anchor": "top", "margin": 0.06},  # 0초부터 끝까지 위쪽 고정
     "body": {"name": "본문", "size": 60},  # 72는 화면을 너무 덮어서 줄였다(2026-11-19)
     "reaction": {"name": "반응", "size": 56, "anchor": "top", "margin": 0.38},  # 화면 위에서 약 40%: 캐릭터 머리 위쯤 짧은 반응
-    "label": {"name": "라벨", "size": 60, "anchor": "top", "margin": 0.2},  # 게임 이름 같은 라벨
+    "label": {"name": "라벨", "size": 48, "anchor": "top", "margin": 0.245},  # 게임 이름 같은 라벨. 두 줄 제목(0.06~0.23) 아래, fit 화면(0.29~) 위
 }
 
 
