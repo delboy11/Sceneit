@@ -1,28 +1,32 @@
-# Sceneit FC
+# Sceneit
 
-촬영 원본과 상황 한 줄을 넣으면 Claude가 컷을 고르고 자막을 써서 세로 숏폼(1080x1920)을 만들어 주는 도구.
-[Sceneit](https://github.com/penguin-in-forest/Sceneit)의 편집·렌더 엔진(Remotion, ffmpeg)을
-[FilmCraft](https://github.com/storytold/filmcraft)(오픈소스 NLE, MIT/Apache-2.0)로 통째로 바꾼 버전입니다.
+로블록스 플레이 영상과 상황 한 줄을 넣으면 AI가 장면을 고르고 한국어·영어 자막을 붙여 세로 쇼츠를 만듭니다. 브라우저에서 컷 순서와 자막을 직접 고친 뒤 1080×1920 MP4로 저장할 수 있습니다.
 
-- 영상 읽기·자르기·HDR 변환·흐린 배경·자막·렌더를 전부 `filmcraft-cli` 한 실행 파일로 합니다. Node, 크롬, ffmpeg가 필요 없습니다.
-- 결과는 FilmCraft 프로젝트(`work/<이름>/edit.fcproj`)이고, 채팅 화면 왼쪽에 FilmCraft 편집기(웹 버전)가 그대로 떠서 손으로 다듬을 수 있습니다.
-- 자막은 꾸미지 않습니다. 나눔고딕 Bold 흰 글씨 + 검은 테두리, 아래 가운데, 한 가지 크기. Claude는 문구와 시간만 정합니다.
+[![로블록스 왁뿌에서 젤리를 밟는 장면과 생성된 한글 자막](docs/demo/wakppu.jpg)](docs/demo/wakppu.mp4?raw=true)
 
-## 준비 (macOS)
+**[왁뿌 완성 영상 보기 · 22초, 소리 있음](docs/demo/wakppu.mp4?raw=true)**
+이 영상에는 ‘귀여움’ 자막 스타일을 사용했습니다. 게임마다 ‘박력’이나 ‘깔끔’을 직접 고르거나 자동 선택을 사용할 수 있습니다.
+
+## macOS에서 시작하기
+
+Git, Python 3.10 이상, 로그인한 Claude Code CLI가 필요합니다. AI 편집을 시작하면 영상에서 추출한 화면과 상황 설명을 Claude가 처리하며, 계정의 이용 방식에 따라 사용량이나 비용이 발생할 수 있습니다.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python scripts/get_filmcraft.py   # bin/filmcraft-cli + bin/filmcraft-web (FilmCraft 0.19.0, SHA-256 검사)
+git clone https://github.com/penguin-in-forest/Sceneit.git
+cd Sceneit
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python scripts/get_filmcraft.py
+.venv/bin/python -m sceneit_fc.app
 ```
 
-Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가 로그인된 상태여야 합니다.
-다른 OS는 FilmCraft를 소스에서 빌드하고 `SCENEIT_FC=<filmcraft-cli 경로>`를 지정하세요.
+1. [로컬 편집 화면](http://localhost:8000)을 열고 **새 프로젝트**에서 원본 영상을 추가합니다.
+2. 상황을 한 줄로 적습니다. 예를 들어 “왁뿌 맵에서 젤리, 뽁뽁이, 자판을 차례로 밟아봤어.” 한국어 게임 쇼츠에는 `roblox_ko` 프리셋을 선택하고 **시작**을 누릅니다.
+3. 컷 미리보기를 확인하고 **자막 넣기**를 누릅니다. 자막을 확인한 뒤 **영상 뽑기 → MP4 받기**로 저장합니다.
+
+설치 스크립트는 FilmCraft 0.19.0 CLI와 웹 편집기의 체크섬을 확인합니다. 다른 OS에서는 [FilmCraft](https://github.com/storytold/filmcraft)를 소스에서 빌드한 뒤 `SCENEIT_FC`에 CLI 경로를 지정하세요.
 
 ## 채팅 편집 화면
-
-```sh
-.venv/bin/python -m sceneit_fc.app      # http://localhost:8000
-```
 
 왼쪽은 FilmCraft 편집기(웹 버전, 데스크톱 앱과 같은 UI), 오른쪽은 채팅입니다. 데스크톱 앱은 필요 없습니다.
 
@@ -98,8 +102,15 @@ Claude 호출은 Claude Code 헤드리스(`claude -p`)를 씁니다. `claude`가
 ## 알아 둘 점
 
 - FilmCraft는 아직 알파(0.19)입니다. 버전을 올릴 땐 `scripts/get_filmcraft.py`의 `VERSION`·`SHA256`을 함께 바꾸고 한 번 끝까지 돌려 보세요.
-- 자막 폰트는 `sceneit_fc/assets/fonts/NanumGothic-Bold.ttf`(SIL OFL 1.1, `OFL-NanumGothic.txt`)입니다.
+- 기본 자막 폰트는 나눔고딕 Bold입니다. 선택한 스타일에 따라 제목과 본문 폰트가 바뀝니다.
   웹 FilmCraft에는 한글 폰트가 없어서(그대로 두면 자막이 네모로 나옴), 편집 화면을 열 때 이 폰트를 넣은 그래픽 템플릿(`/api/fonts.fcgt`)을 한 번 적용해 등록합니다.
   서버 CLI는 `$HOME/Library/Fonts`를 읽으므로, CLI를 띄울 때만 HOME을 `work/.filmcraft/home`으로 바꿔 시스템에 설치하지 않고 씁니다.
   폰트 이름은 `fonts.list` 결과와 정확히 같아야 하고, 틀리면 경고 없이 다른 폰트로 그려집니다.
 - 아이폰 HDR 원본도 그대로 읽습니다(SDR로 자동 변환). 렌더는 GPU를 쓰며, HDR 원본 20초 영상 기준 미리보기 약 20초, 최종 약 50초 걸립니다.
+
+
+## 라이선스와 피드백
+
+Sceneit 팀이 작성한 소스 코드와 문서는 [MIT 라이선스](LICENSE)로 제공합니다. 편집·렌더링에는 [FilmCraft](https://github.com/storytold/filmcraft)를 사용합니다. 설치 시 받는 FilmCraft 배포물에는 자체 라이선스와 고지가 포함되어 있습니다. 동봉한 [글꼴과 개별 라이선스](sceneit_fc/assets/fonts)는 각 저작권자의 조건을 따릅니다. 왁뿌 데모 영상·음원은 팀이 공개 허락을 받은 시연 자료이며 코드의 MIT 적용 범위에서 제외합니다.
+
+설치나 편집에서 막힌 단계가 있으면 [GitHub Issues](https://github.com/penguin-in-forest/Sceneit/issues)에 사용한 OS, 실행 단계와 오류 메시지를 남겨 주세요.
