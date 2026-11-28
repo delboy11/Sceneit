@@ -1,5 +1,9 @@
 # Sceneit FC
 
+**[Mac 앱 다운로드 (.zip)](https://github.com/penguin-in-forest/Sceneit/releases/download/v0.1.0/Sceneit-macos-arm64.zip)** · Apple Silicon(M 시리즈), macOS 14 이상
+
+ZIP을 풀고 `Sceneit.app`을 두 번 클릭하세요. 편집기가 열리면 **로그인 없이 샘플 편집해 보기**로 바로 시작할 수 있습니다.
+
 촬영 원본과 상황 한 줄을 넣으면 Claude가 컷을 고르고 자막을 써서 세로 숏폼(1080x1920)을 만들어 주는 도구.
 [Sceneit](https://github.com/penguin-in-forest/Sceneit)의 편집·렌더 엔진(Remotion, ffmpeg)을
 [FilmCraft](https://github.com/storytold/filmcraft)(오픈소스 NLE, MIT/Apache-2.0)로 통째로 바꾼 버전입니다.
