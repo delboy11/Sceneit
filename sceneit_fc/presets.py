@@ -1,7 +1,7 @@
 """내장 프리셋: 말투(style) + 규칙(rules) + 기본값 + 자막 트랙 모양 + 자동 검사.
 
-roblox_ko / roblox_en 은 2026-11 인스타 로블록스 릴스 조사(~/roblox-reels) 결과다(Sceneit에서 옮겨 옴).
-검사에 걸리면 문제 목록을 붙여 Claude에게 한 번 다시 만들게 하고, 문제가 더 적은 쪽을 쓴다.
+roblox_ko와 roblox_en은 한국어·영어 로블록스 릴스 조사 결과를 반영한다.
+검사에 걸리면 문제 목록을 붙여 선택한 모델에 한 번 다시 만들게 하고, 문제가 더 적은 쪽을 쓴다.
 """
 import json
 from pathlib import Path
