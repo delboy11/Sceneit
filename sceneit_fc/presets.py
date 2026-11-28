@@ -1,7 +1,7 @@
 """내장 프리셋: 말투(style) + 규칙(rules) + 기본값 + 자막 트랙 모양 + 자동 검사.
 
 roblox_ko와 roblox_en은 한국어·영어 로블록스 릴스 조사 결과를 반영한다.
-검사에 걸리면 문제 목록을 붙여 Claude에게 한 번 다시 만들게 하고, 문제가 더 적은 쪽을 쓴다.
+검사에 걸리면 문제 목록을 붙여 선택한 모델에 한 번 다시 만들게 하고, 문제가 더 적은 쪽을 쓴다.
 """
 import json
 from pathlib import Path
@@ -41,11 +41,12 @@ def retry_ask(cfg, problems, previous, meta, prompt, d):
     """검사에 걸렸을 때 한 번 더 묻는다. 같은 대화를 이어 갈 수 있으면 문제 목록만 보내고(시트를 다시 읽지 않음),
     아니면 처음 프롬프트에 붙여 새로 묻는다. 실패하면 (None, 원래 meta)."""
     sess = meta.get("session")
+    kwargs = {"effort": cfg["effort"]} if cfg.get("effort") else {}
     try:
         if sess:
-            data, m2 = ai.ask(feedback(problems), d, cfg["model"], resume=sess)
+            data, m2 = ai.ask(feedback(problems), d, cfg["model"], resume=sess, **kwargs)
         else:
-            data, m2 = ai.ask(prompt + "\n\n" + feedback(problems, previous), d, cfg["model"])
+            data, m2 = ai.ask(prompt + "\n\n" + feedback(problems, previous), d, cfg["model"], **kwargs)
     except RuntimeError as e:
         print(f"  다시 만들기 실패, 처음 결과를 씁니다: {e}")
         return None, meta
