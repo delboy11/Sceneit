@@ -41,11 +41,12 @@ def retry_ask(cfg, problems, previous, meta, prompt, d):
     """검사에 걸렸을 때 한 번 더 묻는다. 같은 대화를 이어 갈 수 있으면 문제 목록만 보내고(시트를 다시 읽지 않음),
     아니면 처음 프롬프트에 붙여 새로 묻는다. 실패하면 (None, 원래 meta)."""
     sess = meta.get("session")
+    kwargs = {"effort": cfg["effort"]} if cfg.get("effort") else {}
     try:
         if sess:
-            data, m2 = ai.ask(feedback(problems), d, cfg["model"], resume=sess)
+            data, m2 = ai.ask(feedback(problems), d, cfg["model"], resume=sess, **kwargs)
         else:
-            data, m2 = ai.ask(prompt + "\n\n" + feedback(problems, previous), d, cfg["model"])
+            data, m2 = ai.ask(prompt + "\n\n" + feedback(problems, previous), d, cfg["model"], **kwargs)
     except RuntimeError as e:
         print(f"  다시 만들기 실패, 처음 결과를 씁니다: {e}")
         return None, meta
