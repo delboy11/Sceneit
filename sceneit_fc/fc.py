@@ -10,7 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TICKS = 254_016_000_000  # FilmCraft 시간 단위: 1초 = 이 만큼의 tick
-DATA = ROOT / "work" / ".filmcraft"  # 사용자 FilmCraft 설정과 섞이지 않게 따로 둔다
+WORK = Path(os.environ.get("SCENEIT_WORK", ROOT / "work")).expanduser().resolve()
+DATA = WORK / ".filmcraft"  # 사용자 FilmCraft 설정과 섞이지 않게 따로 둔다
 APP_ID = "ai.storyteller.filmcraft"
 FONTS = ROOT / "sceneit_fc" / "assets" / "fonts"  # 자막 폰트(라이선스는 같은 폴더). 서버 CLI와 웹 편집 화면이 같은 폰트를 쓴다
 # CLI는 $HOME/Library/Fonts 도 폰트 폴더로 읽는다. CLI를 띄울 때만 HOME을 여기로 바꿔 시스템에 설치하지 않고 쓴다.
