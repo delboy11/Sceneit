@@ -2,9 +2,11 @@
 
 **[Mac 앱 다운로드 (.zip)](https://github.com/penguin-in-forest/Sceneit/releases/download/v0.1.0-macos.1/Sceneit-macos-arm64.zip)** · Apple Silicon(M 시리즈), macOS 14 이상
 
+ZIP을 풀고 `Sceneit.app`을 두 번 클릭하면 기본 브라우저에서 편집기가 열립니다.
+
 로블록스 플레이 영상과 상황 한 줄을 넣으면 AI가 장면을 고르고 한국어 또는 영어 자막을 붙입니다. 브라우저에서 컷 순서와 자막을 고친 뒤 1080×1920 세로 MP4로 저장할 수 있습니다.
 
-ZIP을 풀고 `Sceneit.app`을 두 번 클릭하면 기본 브라우저에서 편집기가 열립니다. **로그인 없이 샘플 편집해 보기**로 컷·자막 수정과 MP4 저장을 체험할 수 있습니다. 공식 배포 앱은 Developer ID로 서명하고 Apple 공증을 받았습니다.
+**로그인 없이 샘플 편집해 보기**로 컷·자막 수정과 MP4 저장을 체험할 수 있습니다. 공식 배포 앱은 Developer ID로 서명하고 Apple 공증을 받았습니다.
 
 [![왁뿌에서 젤리를 밟는 장면에 ‘귀여움’ 스타일 한글 자막을 적용한 예시](docs/demo/wakppu.jpg)](docs/demo/wakppu.mp4?raw=true)
 
