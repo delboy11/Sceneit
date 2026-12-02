@@ -65,8 +65,8 @@ def cmd_new(a):
     videos = [str(Path(v).resolve()) for v in a.video]
     info = fc.probe(videos[0])
     layout = a.layout
-    if layout == "auto":
-        layout = "cover" if info["width"] / info["height"] < 0.7 else "fit"
+    if layout == "auto":  # 프리셋이 정한 레이아웃 > 화면 비율로 고르기
+        layout = pre.get("layout") or ("cover" if info["width"] / info["height"] < 0.7 else "fit")
     cut = a.cut or pre.get("cut", "minimal")
     cfg = {
         "name": a.name,
@@ -83,6 +83,7 @@ def cmd_new(a):
         "lang": pre.get("lang", "ko"),
         "checks": pre.get("checks", {}),
         "captions": pre.get("captions", {}),
+        "pop": pre.get("pop"),  # 있으면 본문 자막을 등장 효과가 있는 단어 카드로 올린다(timeline.set_cards)
         "cost": {},
     }
     look = getattr(a, "look", None) or "auto"  # auto: Claude가 컷을 고를 때 고름 / basic: 나눔고딕 / 그 밖: looks.json 이름
@@ -170,7 +171,7 @@ def cmd_build(cfg, with_subs=True):
     subs = (read_json(cfg, "subs.json") or {}).get("subs") if with_subs else None
     duration = timeline.build(
         project_file(cfg), cfg["videos"], plan["cuts"], cfg["layout"], subs, cfg.get("caption"), proxy_paths(cfg),
-        cfg.get("frame", "blur"), caption_overrides(cfg), cfg.get("lang", "ko"),
+        cfg.get("frame", "blur"), caption_overrides(cfg), cfg.get("lang", "ko"), cfg.get("pop"),
     )
     cfg["duration"] = duration
     cfg.pop("manual", None)  # 새로 만들었으니 편집 화면에서 손댄 내용은 없다
@@ -244,12 +245,12 @@ def caption_shape(cfg):
     """자막 프롬프트의 [자막 모양] 설명. 프리셋이 역할을 쓰면 역할별 트랙 모양을 알려 준다."""
     styles = timeline.role_styles(None, cfg.get("caption"), caption_overrides(cfg))
     if not cfg.get("preset"):
-        return f" - 자리: 화면 아래쪽 가운데. 한 줄에 공백 포함 {timeline.line_chars(styles['body'])}자 이내"
+        return f" - 자리: 화면 아래쪽 가운데. 한 줄에 공백 포함 {timeline.line_chars(styles['body'], cfg.get('lang', 'ko'))}자 이내"
     where = {"top": "위쪽", "middle": "가운데", "bottom": "아래쪽"}
     lines = ["자막마다 \"role\"을 넣으세요. 역할마다 모양과 자리가 정해져 있습니다(편집 화면의 자막 트랙 하나씩):"]
     for role, desc in (("title", "제목"), ("body", "본문"), ("reaction", "반응"), ("label", "라벨")):
         st = styles[role]
-        lines.append(f" - {role}({desc}): 화면 {where.get(st['anchor'], st['anchor'])}, 한 줄에 공백 포함 {timeline.line_chars(st)}자 이내")
+        lines.append(f" - {role}({desc}): 화면 {where.get(st['anchor'], st['anchor'])}, 한 줄에 공백 포함 {timeline.line_chars(st, cfg.get('lang', 'ko'))}자 이내")
     lines.append("같은 역할 자막끼리는 시간이 겹치면 안 됩니다(역할이 다르면 겹쳐도 됩니다). 규칙 파일의 y·size·색·효과·[[ ]] 지시는 무시하세요(모양은 고정).")
     return "\n".join(lines)
 
@@ -258,8 +259,45 @@ def cmd_apply_subs(cfg):
     """subs.json을 편집 프로젝트의 자막 트랙으로 넣는다(컷은 그대로)."""
     subs = (read_json(cfg, "subs.json") or {}).get("subs") or []
     fit = cfg["videos"][0] if cfg["layout"] == "fit" else None
-    timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"), caption_overrides(cfg), cfg.get("lang", "ko"))
+    timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"), caption_overrides(cfg), cfg.get("lang", "ko"), cfg.get("pop"))
     print(f"자막 {len(subs)}개를 편집 프로젝트에 넣음")
+
+
+def cmd_narrate(cfg, voice="adam"):
+    """대본(subs.json의 script)을 일레븐랩스 목소리로 읽혀 올리고, 본문 카드를 말하는 시각에 맞춘 뒤 다시 렌더한다."""
+    from . import narrate
+
+    data = read_json(cfg, "subs.json") or {}
+    script = " ".join(str(data.get("script") or "").split())
+    if not script:
+        raise SystemExit("subs.json에 대본(script)이 없어요. 대본이 있는 형식(intro, story)에서만 내레이션을 넣습니다.")
+    duration = cfg.get("duration") or timeline.duration(project_file(cfg))
+    out = wdir(cfg) / "narration.mp3"
+    words = narrate.synth(script, out, voice)
+    spoken = words[-1][1]
+    if spoken > duration - 0.1:  # 영상보다 길면 한 번만 더 빠르게 읽힌다(일레븐랩스 속도 한도 1.2배)
+        speed = min(1.2, spoken / (duration - 0.3))
+        print(f"  내레이션 {spoken:.1f}초가 영상 {duration:.1f}초보다 길어서 {speed:.2f}배속으로 다시 읽힙니다")
+        words = narrate.synth(script, out, voice, speed)
+        spoken = words[-1][1]
+    fit = 1.0
+    if spoken > duration - 0.15:  # 그래도 넘치면 편집 프로젝트에서 음높이를 지킨 채 조금 더 빠르게(최대 12%)
+        fit = min(1.12, spoken / (duration - 0.25))
+        words = [(a / fit, b / fit, w) for a, b, w in words]
+        spoken /= fit
+    roles = tuple((cfg.get("pop") or {}).get("roles") or ["body"])
+    n = narrate.retime(data["subs"], words, duration, roles)
+    data["subs"] = [s for s in data["subs"] if str(s.get("text", "")).strip()]
+    titles = [s for s in data["subs"] if s.get("role") == "title"]
+    cards = [s for s in data["subs"] if (s.get("role") or "body") in roles]
+    if len(titles) == 2 and cards:  # "GAME NAME:" → "GAME NAME: 이름": 이름을 말하는 마지막 카드에서 바뀐다
+        titles[0]["t1"] = titles[1]["t0"] = cards[-1]["t0"]
+    data["narration"] = {"voice": voice, "seconds": round(spoken, 2), "words": len(words)}
+    (wdir(cfg) / "subs.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    cmd_apply_subs(cfg)
+    timeline.set_narration(project_file(cfg), out, fit)
+    print(f"내레이션 {spoken:.1f}초({voice}), 카드 {n}장을 말하는 시각에 맞춤" + (" — 영상보다 길어서 끝이 잘려요" if spoken > duration else ""))
+    cmd_render(cfg)
 
 
 def cmd_preview(cfg):
@@ -275,7 +313,7 @@ def cmd_render(cfg):
 
 
 STEPS = {"prep": cmd_prep, "plan": cmd_plan, "cut": cmd_cut, "subs": cmd_subs, "render": cmd_render}
-EXTRA = {"build": cmd_build, "captions": cmd_apply_subs, "preview": cmd_preview, "proxy": cmd_proxy}
+EXTRA = {"build": cmd_build, "captions": cmd_apply_subs, "preview": cmd_preview, "proxy": cmd_proxy, "narrate": cmd_narrate}
 
 
 def main():

@@ -48,10 +48,13 @@ def role_styles(fit_video=None, caption=None, overrides=None):
     return out
 
 
-def line_chars(style):
-    """한 줄에 들어가는 글자 수(한글 기준). 실측: 나눔고딕 Bold 크기 72에서 9자를 넘으면 저절로 줄이 바뀐다.
-    다른 폰트는 글자 폭 비율로 잰 값(assets/fonts/fonts.json의 chars72)을 쓴다."""
+def line_chars(style, lang="ko"):
+    """한 줄에 들어가는 글자 수. 실측: 나눔고딕 Bold 크기 72에서 한글 9자를 넘으면 저절로 줄이 바뀐다.
+    다른 폰트는 글자 폭 비율로 잰 값(assets/fonts/fonts.json의 chars72)을 쓴다.
+    영어는 글자가 좁아서 더 들어간다(대문자 기준 비율 latin). 한글 기준 그대로 알려 주면 영어 제목이 두세 단어로 잘린다."""
     per72 = looks.chars72(style.get("font"), style.get("fontStyle"))
+    if str(lang).startswith("en"):
+        per72 *= looks.latin(style.get("font"), style.get("fontStyle"))
     return max(3, int(per72 * 72 / float(style.get("size", 72))))
 
 
@@ -97,7 +100,7 @@ def fit_margin(video, size=72.0):
     return round(max(0.03, 1 - bottom - 0.058 * k - 0.13 * k - 0.02), 3)
 
 
-def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None, frame_style="blur", overrides=None, lang="ko"):
+def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None, frame_style="blur", overrides=None, lang="ko", pop=None):
     """프로젝트 파일을 새로 만든다. 완성본 길이(초)를 돌려준다."""
     project = Path(project)
     project.unlink(missing_ok=True)
@@ -138,7 +141,7 @@ def build(project, videos, cuts, layout, subs=None, caption=None, proxies=None, 
     fc.run(steps, project=project, save=True)
     attach_proxies(project, proxies)
     if subs:
-        set_captions(project, subs, videos[0] if fit else None, caption, overrides, lang)
+        set_captions(project, subs, videos[0] if fit else None, caption, overrides, lang, pop)
     return frame / FPS
 
 
@@ -154,9 +157,84 @@ def duration(project):
     return fc.inspect_sequence(project)["durationFrames"] / FPS
 
 
-def set_captions(project, subs, fit_video=None, caption=None, overrides=None, lang="ko"):
-    """프로젝트의 자막 트랙을 subs로 바꾼다(역할마다 트랙 하나). 컷 등 나머지는 그대로 둔다(편집 화면에서 손댄 내용 유지)."""
+POP = {  # 단어 카드(등장 효과가 있는 글자 그래픽) 기본 모양. 프리셋 preset.json의 "pop"으로 켜고 바꾼다
+    "roles": ["body"],  # 이 역할의 자막을 자막 트랙 대신 글자 그래픽으로 올린다
+    "font": "Montserrat", "fontStyle": "ExtraBold", "size": 120, "color": "#ffffff", "stroke": 10, "shadow": True,
+    "y": 0.68,  # 글자 기준선 높이(화면 위에서 비율). 조사한 영어 릴스의 자막 중심은 0.59~0.76
+    "from": 35, "over": 112, "frames": 5,  # 35% 크기에서 3프레임 만에 112%, 5프레임째 100%
+}
+
+
+def set_cards(project, subs, pop):
+    """pop 역할의 자막을 한 장씩 글자 그래픽으로 올리고 커지며 나타나는 키프레임을 단다. 전에 올린 카드는 지운다.
+    자막 트랙은 등장 효과와 글자색 강조를 못 하므로, 영어 릴스식 단어 카드는 이 방식으로 만든다."""
     project = Path(project)
+    st = {**POP, **(pop or {})}
+    side = project.with_name(f"{project.stem}.cards.json")
+    old = json.loads(side.read_text()) if side.exists() else []
+    live = {it["clip"] for t in fc.inspect_sequence(project)["video"] for it in t["items"]}
+    old = [c for c in old if c in live]
+    if old:
+        fc.run([("timeline.delete", {"clips": old})], project=project, save=True)
+    cards = [s for s in subs if (s.get("role") or "body") in st["roles"] and str(s.get("text", "")).strip()]
+    if not cards:
+        side.write_text("[]")
+        return 0
+    frame = fc.TICKS // FPS
+    steps = []
+    for s in cards:
+        f0 = round(float(s["t0"]) * FPS)
+        n = max(2, round(float(s["t1"]) * FPS) - f0)
+        steps.append(("graphics.newText", {"text": " ".join(str(s["text"]).split()), "position": [W // 2, round(H * st["y"])], "size": st["size"],
+                                           "font": st["font"], "fontStyle": st["fontStyle"], "seconds": n / FPS, "time": f0 * frame, "newClip": True}))
+    res = fc.run(steps, project=project, save=True)
+    ids = [r["clip"] for r in res]
+    steps = []
+    for cid, s in zip(ids, cards):
+        t0 = round(float(s["t0"]) * FPS) * frame
+        n = max(2, round(float(s["t1"]) * FPS) - round(float(s["t0"]) * FPS))
+        steps.append(("graphics.set", {"clip": cid, "props": {"align": "center", "fill_color": s.get("color") or st["color"], "stroke": bool(st["stroke"]), "stroke_width": st["stroke"], "shadow": bool(st["shadow"])}}))
+        k = min(st["frames"], n - 1)
+        if k >= 2:  # 너무 짧은 카드는 효과 없이 바로 띄운다
+            steps.append(("graphics.set", {"clip": cid, "props": {"scale": st["from"]}, "time": t0, "keyframe": True}))
+            steps.append(("graphics.set", {"clip": cid, "props": {"scale": st["over"]}, "time": t0 + max(1, round(k * 0.6)) * frame, "keyframe": True}))
+            steps.append(("graphics.set", {"clip": cid, "props": {"scale": 100}, "time": t0 + k * frame, "keyframe": True}))
+    fc.run(steps, project=project, save=True)
+    side.write_text(json.dumps(ids))
+    return len(ids)
+
+
+def set_narration(project, audio, speed=1.0):
+    """내레이션 음성 파일을 새 오디오 트랙 맨 앞에 올린다. 전에 올린 내레이션은 지운다. speed가 1보다 크면 음높이를 지킨 채 그만큼 빠르게 한다."""
+    project = Path(project)
+    side = project.with_name(f"{project.stem}.narr.json")
+    old = json.loads(side.read_text()) if side.exists() else {}
+    seq = fc.inspect_sequence(project)
+    live = {it["clip"] for t in seq["audio"] for it in t["items"]}
+    if old.get("clip") in live:
+        fc.run([("timeline.delete", {"clips": [old["clip"]]})], project=project, save=True)
+    steps = [("file.import", {"paths": [str(audio)]})]
+    if len(seq["audio"]) < 2:
+        steps.append(("sequence.addTracks", {"video": 0, "audio": 1}))
+    res = fc.run(steps, project=project, save=True)
+    item = res[0]["items"][0]
+    fc.run([("timeline.place", {"item": item, "track": "A2", "frame": 0, "insert": False})], project=project, save=True)
+    after = fc.inspect_sequence(project)
+    new = [it["clip"] for t in after["audio"] for it in t["items"] if it["clip"] not in live]
+    if new and speed > 1.005:
+        fc.run([("clip.speedDuration", {"clips": [new[0]], "speed": round(speed * 100, 2), "maintainPitch": True})], project=project, save=True)
+    side.write_text(json.dumps({"clip": new[0] if new else None, "file": str(audio)}))
+    return bool(new)
+
+
+def set_captions(project, subs, fit_video=None, caption=None, overrides=None, lang="ko", pop=None):
+    """프로젝트의 자막 트랙을 subs로 바꾼다(역할마다 트랙 하나). 컷 등 나머지는 그대로 둔다(편집 화면에서 손댄 내용 유지).
+    pop이 있으면 그 역할의 자막은 자막 트랙이 아니라 등장 효과가 있는 단어 카드로 올린다(set_cards)."""
+    project = Path(project)
+    if pop is not None:
+        set_cards(project, subs, pop)
+        skip = set({**POP, **pop}["roles"])
+        subs = [s for s in subs if (s.get("role") if s.get("role") in ROLES else "body") not in skip]
     old = json.loads(fc.call(["exec", "captions.list"], project=project)).get("tracks", [])
     steps = [("captions.deleteTrack", {"track": t["id"]}) for t in old]
     names = {}

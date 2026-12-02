@@ -1,17 +1,45 @@
 {
- "about": "로블록스 영어 릴스. 2026-11 인스타 릴스 조사(같은 계정 안 비교 25계정·390개) 반영",
+ "about": "로블록스 영어 릴스. 조회수 높은 영어 계정 10곳·119개 릴스의 자막 밀도와 실제 문장 조사(2026-12) 반영",
  "lang": "en",
- "length": "45~60",
+ "length": "15~35",
  "cut": "flow",
  "frame": "black",
  "checks": {
   "length": true
  },
  "captions": {
+  "title": {
+   "size": 56,
+   "font": "Montserrat",
+   "fontStyle": "ExtraBold"
+  },
   "body": {
-   "anchor": "middle",
-   "margin": 0,
-   "size": 88
+   "size": 72,
+   "font": "Montserrat",
+   "fontStyle": "ExtraBold"
+  },
+  "label": {
+   "size": 80,
+   "anchor": "bottom",
+   "margin": 0.26,
+   "font": "Montserrat",
+   "fontStyle": "ExtraBold"
   }
+ },
+ "layout": "cover",
+ "pop": {
+  "roles": [
+   "body"
+  ],
+  "font": "Montserrat",
+  "fontStyle": "ExtraBold",
+  "size": 120,
+  "color": "#ffffff",
+  "stroke": 10,
+  "shadow": true,
+  "y": 0.68,
+  "from": 35,
+  "over": 112,
+  "frames": 5
  }
 }

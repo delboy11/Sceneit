@@ -48,10 +48,18 @@ def chars72(family, style=None):
     return 9
 
 
+def latin(family, style=None):
+    """영어 대문자가 한글보다 한 줄에 몇 배 더 들어가는지. 폰트 글자 폭 비율에 실제 렌더 실측(나눔고딕 크기 60에서 대문자 13자)을 맞춘 값. 소문자는 1.25배쯤 더 들어간다."""
+    for f in fonts().values():
+        if f["family"] == family and (style is None or f["style"] == style):
+            return f.get("latin", 1.4)
+    return 1.4
+
+
 def files_for(look):
     """웹 편집 화면에 넣을 폰트 파일: 기본 폰트 + look이 쓰는 폰트."""
     want = {(v["font"], v.get("fontStyle")) for v in overrides(look).values()}
-    return [FONTS / name for name, f in fonts().items() if name == BASE_FONT or (f["family"], f["style"]) in want]
+    return [FONTS / name for name, f in fonts().items() if name == BASE_FONT or f.get("always") or (f["family"], f["style"]) in want]
 
 
 def prompt_rule():

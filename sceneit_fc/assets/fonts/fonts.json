@@ -1,9 +1,10 @@
 {
- "NanumGothic-Bold.ttf": {"family": "NanumGothic", "style": "Bold", "license": "OFL-1.1", "chars72": 9},
- "Cafe24Ssurround-v2.0.ttf": {"family": "Cafe24 Ssurround", "style": "Bold", "license": "Cafe24 free font (LICENSE-Cafe24Ssurround.pdf)", "chars72": 8},
- "Jua-Regular.ttf": {"family": "Jua", "style": "Regular", "license": "OFL-1.1", "chars72": 10},
- "BlackHanSans-Regular.ttf": {"family": "Black Han Sans", "style": "Regular", "license": "OFL-1.1", "chars72": 9},
- "GmarketSansTTFBold.ttf": {"family": "Gmarket Sans TTF", "style": "Bold", "license": "Gmarket Sans (LICENSE-GmarketSans.txt)", "chars72": 8},
- "Pretendard-Black.otf": {"family": "Pretendard", "style": "Black", "license": "OFL-1.1", "chars72": 9},
- "Pretendard-Bold.otf": {"family": "Pretendard", "style": "Bold", "license": "OFL-1.1", "chars72": 9}
+ "NanumGothic-Bold.ttf": {"family": "NanumGothic", "style": "Bold", "license": "OFL-1.1", "chars72": 9, "latin": 1.35},
+ "Cafe24Ssurround-v2.0.ttf": {"family": "Cafe24 Ssurround", "style": "Bold", "license": "Cafe24 free font (LICENSE-Cafe24Ssurround.pdf)", "chars72": 8, "latin": 1.27},
+ "Jua-Regular.ttf": {"family": "Jua", "style": "Regular", "license": "OFL-1.1", "chars72": 10, "latin": 1.23},
+ "BlackHanSans-Regular.ttf": {"family": "Black Han Sans", "style": "Regular", "license": "OFL-1.1", "chars72": 9, "latin": 1.1},
+ "GmarketSansTTFBold.ttf": {"family": "Gmarket Sans TTF", "style": "Bold", "license": "Gmarket Sans (LICENSE-GmarketSans.txt)", "chars72": 8, "latin": 1.15},
+ "Pretendard-Black.otf": {"family": "Pretendard", "style": "Black", "license": "OFL-1.1", "chars72": 9, "latin": 1.23},
+ "Pretendard-Bold.otf": {"family": "Pretendard", "style": "Bold", "license": "OFL-1.1", "chars72": 9, "latin": 1.23},
+ "Montserrat-ExtraBold.ttf": {"family": "Montserrat", "style": "ExtraBold", "license": "OFL-1.1 (LICENSE-Montserrat.txt)", "chars72": 9, "latin": 1.25, "always": true}
 }
