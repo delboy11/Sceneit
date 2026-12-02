@@ -2,3 +2,6 @@ pillow>=10.1
 fastapi>=0.110
 uvicorn>=0.29
 certifi
+
+# 선택: 자막 폰트에 단색 이모지를 합친 사본을 만들 때만 필요 (scripts/make_emoji_fonts.py)
+# fonttools
