@@ -9,7 +9,7 @@ from .sheets import describe, project_sheets, source_sheets
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG = Path(__file__).resolve().parent
-WORK = ROOT / "work"
+WORK = fc.WORK
 
 CUT_RULES = {
     "minimal": "   - **컷 편집은 최소한으로.** 원본을 최대한 길게 이어서 쓰고, 꼭 빼야 하는 부분(흔들림, 의미 없는 구간, 화면이 가려진 구간 등)만 잘라낸다.\n   - 원본 순서를 바꾸지 않는다. 컷 수는 가능한 한 적게.",
@@ -79,6 +79,7 @@ def cmd_new(a):
         "frame": pre.get("frame", "blur") if layout == "fit" else "blur",
         "length": a.length or pre.get("length", "15~30"),
         "model": a.model,
+        "effort": getattr(a, "effort", None) or "",
         "preset": pre.get("name"),
         "lang": pre.get("lang", "ko"),
         "checks": pre.get("checks", {}),
@@ -135,6 +136,9 @@ def now(cfg, name):
 
 
 def cmd_plan(cfg, feedback=None):
+    from . import demo
+    if demo.needs_connection(cfg):
+        raise RuntimeError("먼저 AI 연결을 선택해 주세요.")
     d = wdir(cfg) / "plan"
     sess = cfg.get("session", {}).get("plan") if feedback else None
     if sess:
@@ -147,11 +151,14 @@ def cmd_plan(cfg, feedback=None):
         if feedback:
             prompt += "\n\n" + revise(feedback, now(cfg, "plan.json"))
     (d / ("prompt_revise.txt" if feedback else "prompt.txt")).write_text(prompt, encoding="utf-8")
-    plan, meta = ai.ask(prompt, d, cfg["model"], resume=sess)
+    kwargs = {"resume": sess}
+    if cfg.get("effort"):
+        kwargs["effort"] = cfg["effort"]
+    plan, meta = ai.ask(prompt, d, cfg["model"], **kwargs)
     durations = [fc.probe(v)["duration"] for v in cfg["videos"]]
     plan["cuts"] = timeline.clamp(plan.get("cuts", []), durations)
     if not plan["cuts"]:
-        raise RuntimeError("Claude가 쓸 구간을 하나도 고르지 않았습니다")
+        raise RuntimeError("AI가 쓸 구간을 고르지 못했습니다")
     plan, meta = presets.after_plan(cfg, plan, meta, prompt, d, durations)
     if cfg.get("look_auto") and plan.get("look") in looks.names():
         cfg["look"] = plan["look"]
@@ -159,7 +166,7 @@ def cmd_plan(cfg, feedback=None):
     record(cfg, "plan", meta, resumed=bool(sess))
     save(cfg)
     total = sum(c["t1"] - c["t0"] for c in plan["cuts"])
-    print(f"1단계: 컷 {len(plan['cuts'])}개, {total:.1f}초, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림, 자막 스타일 {looks.label(cfg.get('look'))}")
+    print(f"1단계: 컷 {len(plan['cuts'])}개, {total:.1f}초, {meta['seconds']:.0f}초 걸림, 자막 스타일 {looks.label(cfg.get('look'))}")
     for c in plan["cuts"]:
         print(f"  v{c['src']} {c['t0']:>6.1f}~{c['t1']:>6.1f}  {c.get('scene', '')}")
     return plan
@@ -175,6 +182,7 @@ def cmd_build(cfg, with_subs=True):
     )
     cfg["duration"] = duration
     cfg.pop("manual", None)  # 새로 만들었으니 편집 화면에서 손댄 내용은 없다
+    cfg["subs_current"] = subs is not None
     if not with_subs:
         cfg.get("session", {}).pop("subs", None)  # 컷이 바뀌면 자막 대화는 새로 시작
     save(cfg)
@@ -201,6 +209,9 @@ def cmd_cut(cfg):
 
 
 def cmd_subs(cfg, feedback=None):
+    from . import demo
+    if demo.needs_connection(cfg):
+        raise RuntimeError("먼저 AI 연결을 선택해 주세요.")
     w = wdir(cfg)
     d = w / "subs"
     sess = cfg.get("session", {}).get("subs") if feedback else None
@@ -218,9 +229,12 @@ def cmd_subs(cfg, feedback=None):
         if feedback:
             prompt += "\n\n" + revise(feedback, subs_now(cfg))
     (d / ("prompt_revise.txt" if feedback else "prompt.txt")).write_text(prompt, encoding="utf-8")
-    subs, meta = ai.ask(prompt, d, cfg["model"], resume=sess)
+    kwargs = {"resume": sess}
+    if cfg.get("effort"):
+        kwargs["effort"] = cfg["effort"]
+    subs, meta = ai.ask(prompt, d, cfg["model"], **kwargs)
     if not isinstance(subs.get("subs"), list):
-        raise RuntimeError("Claude 응답에 subs 목록이 없습니다")
+        raise RuntimeError("AI 응답에 subs 목록이 없습니다")
     end = cfg["duration"]
     subs["subs"] = [s for s in subs["subs"] if float(s["t0"]) < end and str(s.get("text", "")).strip()]
     for s in subs["subs"]:
@@ -229,7 +243,7 @@ def cmd_subs(cfg, feedback=None):
     (w / "subs.json").write_text(json.dumps(subs, ensure_ascii=False, indent=1), encoding="utf-8")
     record(cfg, "subs", meta, resumed=bool(sess))
     save(cfg)
-    print(f"2단계: 자막 {len(subs['subs'])}개, ${meta['cost']:.3f}, {meta['seconds']:.0f}초 걸림")
+    print(f"2단계: 자막 {len(subs['subs'])}개, {meta['seconds']:.0f}초 걸림")
     for s in subs["subs"]:
         print(f"  {float(s['t0']):>5.1f}~{float(s['t1']):>5.1f}  {s.get('role', 'body'):<8} {s['text'].replace(chr(10), ' / ')}")
     cmd_apply_subs(load(cfg["name"]))
@@ -260,6 +274,8 @@ def cmd_apply_subs(cfg):
     subs = (read_json(cfg, "subs.json") or {}).get("subs") or []
     fit = cfg["videos"][0] if cfg["layout"] == "fit" else None
     timeline.set_captions(project_file(cfg), subs, fit, cfg.get("caption"), caption_overrides(cfg), cfg.get("lang", "ko"), cfg.get("pop"))
+    cfg["subs_current"] = True
+    save(cfg)
     print(f"자막 {len(subs)}개를 편집 프로젝트에 넣음")
 
 
@@ -330,7 +346,8 @@ def main():
         p.add_argument("--cut", choices=list(CUT_RULES), help="기본 minimal (프리셋이 있으면 프리셋 값)")
         p.add_argument("--layout", choices=["auto", "cover", "fit"], default="auto")
         p.add_argument("--length", help="목표 길이(초), 예: 20~30. 기본 15~30 (프리셋이 있으면 프리셋 값)")
-        p.add_argument("--model", default="claude-opus-5-5")
+        p.add_argument("--model", default="")
+        p.add_argument("--effort", choices=["low", "medium", "high", "xhigh"], help="Codex 모델의 추론 수준")
         p.add_argument("--look", choices=["auto", "basic", *looks.names()], default="auto", help="자막 스타일 묶음. auto면 Claude가 컷을 고를 때 고름")
         if name == "all":
             p.add_argument("--no-render", action="store_true")
@@ -339,6 +356,8 @@ def main():
         p.add_argument("name")
     a = ap.parse_args()
     if a.cmd in ("new", "all"):
+        if a.effort and not a.model.startswith("codex:"):
+            ap.error("--effort는 codex: 모델에서만 사용할 수 있어요")
         cfg = cmd_new(a)
         if a.cmd == "all":
             for step in STEPS:

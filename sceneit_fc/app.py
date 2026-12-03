@@ -9,21 +9,44 @@ import json
 import mimetypes
 import threading
 import time
+import tempfile
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import fc, looks, presets, run
+from . import connections, demo, fc, follow, looks, presets, preview as preview_cache, run, timeline
 
 WEB = run.PKG / "web"
 FC_WEB = run.ROOT / "bin" / "filmcraft-web"  # FilmCraft 웹 빌드(왼쪽 편집 화면). scripts/get_filmcraft.py 가 받는다
 mimetypes.add_type("application/wasm", ".wasm")
 app = FastAPI()
+app.include_router(connections.router)
+
+
+@app.middleware("http")
+async def local_requests(request: Request, call_next):
+    # The editor can use local account credentials, so browser writes must come from this origin.
+    if request.url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        return Response(status_code=403)
+    origin = request.headers.get("origin")
+    if request.method not in {"GET", "HEAD"} and origin and origin != str(request.base_url).rstrip("/"):
+        return Response(status_code=403)
+    if request.url.path.startswith("/api/connections/") and request.method == "POST":
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            return Response(status_code=415)
+    return await call_next(request)
+
+
+@app.post("/api/demo")
+def open_demo():
+    return {"name": demo.create()}
+
 JOBS = {}
 LOCK = threading.Lock()
 
@@ -89,14 +112,6 @@ def spent(cfg, step):
     return {"cost": m.get("cost", 0), "seconds": m.get("seconds", 0)}
 
 
-def preview(name):
-    # 왼쪽에 FilmCraft 웹 편집 화면이 있으면 프로젝트를 바로 열어 보므로 미리보기 영상은 만들지 않는다.
-    if FC_WEB.exists():
-        return
-    progress(name, "미리보기 영상 만드는 중")
-    run.cmd_preview(run.load(name))
-
-
 def warn_manual(name):
     if run.load(name).get("manual"):
         post(name, "note", "컷을 새로 고르면 편집 화면에서 직접 고친 내용은 사라져요.")
@@ -126,7 +141,7 @@ def job_cut(name, feedback=None):
     if not (run.WORK / name / "plan" / "index.json").exists():
         progress(name, "원본에서 0.5초마다 화면을 뽑는 중")
         run.cmd_prep(run.load(name))
-    progress(name, "의견 반영해서 컷 고치는 중" if feedback else "Claude가 원본을 보고 쓸 구간을 고르는 중")
+    progress(name, "의견 반영해서 컷 고치는 중" if feedback else "AI가 원본을 보고 쓸 구간을 고르는 중")
     plan = run.cmd_plan(run.load(name), feedback)
     if proxy:
         progress(name, "편집 화면용 가벼운 영상(프록시) 만드는 중")
@@ -135,7 +150,6 @@ def job_cut(name, feedback=None):
             post(name, "note", f"편집 화면용 프록시를 만들지 못했어요. 편집 화면이 느릴 수 있어요. ({box[0]})")
     progress(name, "FilmCraft 타임라인에 올리는 중")
     run.cmd_cut(run.load(name))
-    preview(name)
     cfg = set_stage(name, "cut", bump=True)
     cuts = [{k: c.get(k) for k in ("src", "t0", "t1", "scene", "why")} for c in plan["cuts"]]
     text = plan.get("reply") or f"컷 {len(cuts)}개로 {cfg['duration']:.1f}초 영상을 만들었어요."
@@ -143,9 +157,8 @@ def job_cut(name, feedback=None):
 
 
 def job_subs(name, feedback=None):
-    progress(name, "의견 반영해서 자막 고치는 중" if feedback else "Claude가 완성본을 보고 자막 쓰는 중")
+    progress(name, "의견 반영해서 자막 고치는 중" if feedback else "AI가 완성본을 보고 자막 쓰는 중")
     subs = run.cmd_subs(run.load(name), feedback)
-    preview(name)
     cfg = set_stage(name, "subs", bump=True)
     items = [{k: s.get(k) for k in ("t0", "t1", "text", "role")} for s in subs["subs"]]
     text = subs.get("reply") or f"자막 {len(items)}개를 넣었어요."
@@ -167,19 +180,85 @@ def job_render(name):
     post(name, "ai", "완성했어요. 아래에서 보고 받을 수 있어요. 더 고칠 게 있으면 말해 주세요.", kind="done")
 
 
+class FollowRequest(BaseModel):
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    frame: int = Field(ge=0)
+    seconds: float = Field(ge=0.3, le=3, allow_inf_nan=False)
+    x: float = Field(ge=0, le=1, allow_inf_nan=False)
+    y: float = Field(ge=0, le=1, allow_inf_nan=False)
+    text: str = Field(min_length=1, max_length=12)
+
+
+def follow_project(name):
+    cfg = cfg_of(name)
+    if name in JOBS or cfg.get("stage") != "subs":
+        raise HTTPException(409, "자막 단계의 작업이 끝난 뒤 다시 열어 주세요.")
+    return run.project_file(cfg)
+
+
+@app.get("/api/projects/{name}/follow-frame")
+def follow_frame(name: str, frame: int = Query(0, ge=0)):
+    project = follow_project(name)
+    revision = follow.version(project)
+    count = fc.inspect_sequence(project)["durationFrames"]
+    if frame >= count:
+        raise HTTPException(400, "영상 길이 안에서 시작 시간을 선택해 주세요.")
+    with tempfile.TemporaryDirectory(dir=project.parent) as folder:
+        image = Path(folder) / "pick.png"
+        fc.call(["render", "--seconds", frame / timeline.FPS, "--scale", 0.25, "--out", image], project=project)
+        if follow.version(project) != revision:
+            raise HTTPException(409, "프로젝트가 바뀌었어요. 장면을 다시 열어 주세요.")
+        return Response(image.read_bytes(), media_type="image/png", headers={
+            "X-Project-Version": revision, "X-Frame-Count": str(count), "Cache-Control": "no-store"})
+
+
+def job_follow(name, body):
+    cfg = run.load(name)
+    project = run.project_file(cfg)
+    progress(name, "선택한 대상을 추적하는 중")
+    with tempfile.TemporaryDirectory(dir=project.parent) as folder:
+        temp = Path(folder)
+        draft = temp / project.name
+        draft.write_bytes(project.read_bytes())
+        if follow.version(draft) != body.version:
+            raise ValueError("장면을 다시 열고 대상을 선택해 주세요.")
+        style = timeline.role_styles(overrides=run.caption_overrides(cfg))["reaction"]
+        duration = follow.add(draft, temp, body.frame, body.seconds, body.x, body.y, body.text.strip(), style)
+        if follow.version(project) != body.version:
+            raise ValueError("프로젝트가 바뀌었어요. 장면을 다시 선택해 주세요.")
+        draft.replace(project)
+    cfg.update(manual=True, rev=cfg.get("rev", 0) + 1)
+    run.save(cfg)
+    post(name, "note", f"‘{body.text.strip()}’ 반응 자막이 {body.frame / timeline.FPS:.1f}초부터 {duration:.1f}초 동안 대상을 따라가요.")
+
+
+@app.post("/api/projects/{name}/follow")
+def add_follow(name: str, body: FollowRequest):
+    project = follow_project(name)
+    if follow.version(project) != body.version:
+        raise HTTPException(409, "프로젝트가 바뀌었어요. 장면을 다시 열어 주세요.")
+    if not body.text.strip() or not body.text.isprintable():
+        raise HTTPException(400, "반응 자막을 한 줄로 적어 주세요.")
+    start(name, job_follow, body)
+    return state(name)
+
+
 def state(name):
     cfg = cfg_of(name)
     job = JOBS.get(name)
+    preview_version = preview_cache.revision(cfg)
     d = run.WORK / name
     return {
         "name": name,
+        **connections.project_selection(cfg),
         "stage": cfg.get("stage", "cut"),
         "preset": cfg.get("preset"),
         "look": cfg.get("look"),
         "look_label": looks.label(cfg.get("look")),
         "rev": cfg.get("rev", 0),
         "spent": cfg.get("spent", 0),
-        "ready": {"cut": (d / "edit.fcproj").exists(), "subs": (d / "subs.json").exists(), "preview": (d / "preview.mp4").exists()},
+        "preview_version": preview_version,
+        "ready": {"cut": bool(preview_version), "subs": (d / "subs.json").exists(), "preview": bool(preview_version)},
         "busy": job is not None,
         "progress": job and job["progress"],
         "since": job and job["since"],
@@ -212,8 +291,12 @@ def preset_list():
     for n in presets.names():
         p = presets.load(n)
         items.append({"name": n, "label": p.get("about", n), "cut": p.get("cut"), "length": p.get("length"), "frame": p.get("frame")})
-    looks_list = [{"name": "auto", "label": "자동 (Claude가 고름)"}, {"name": "basic", "label": "기본"}]
-    looks_list += [{"name": n, "label": looks.label(n)} for n in looks.names()]
+    looks_list = [
+        {"name": "auto", "label": "자동 (AI가 고름)", "description": "컷을 고를 때 영상 분위기에 맞는 스타일을 선택해요."},
+        {"name": "basic", "label": "기본", "description": "모든 자막에 나눔고딕 Bold를 사용해요."},
+    ]
+    for name, style in looks.load().items():
+        looks_list.append({"name": name, "label": style["label"], "description": style["when"]})
     return {"presets": items, "cuts": run.CUT_LABELS, "looks": looks_list}
 
 
@@ -250,6 +333,18 @@ def create(body: dict):
     if not situation:
         raise HTTPException(400, "상황을 한 줄 적어 주세요")
     preset = body.get("preset") if body.get("preset") in presets.names() else None
+    if "provider" in body:
+        chosen = connections.selection(body)
+        model = connections.model_value(chosen)
+        if not connections.status(chosen["provider"], chosen.get("vendor", "openai"))["ready"]:
+            raise HTTPException(409, "AI 연결을 먼저 완료해 주세요.")
+    else:
+        model = body.get("model") or ""  # Older local clients pass the model directly.
+        chosen = {"effort": body.get("effort") or ""}
+        legacy = connections.project_selection({"model": model})
+        if legacy["provider"] == "api":
+            chosen = connections.selection({**legacy, "effort": chosen["effort"]})
+            connections.require_ready({"model": model})
     a = SimpleNamespace(
         name=name,
         video=[str(f) for f in files],
@@ -260,18 +355,34 @@ def create(body: dict):
         cut=body.get("cut") if body.get("cut") in run.CUT_RULES else None,
         layout=body.get("layout") if body.get("layout") in ("auto", "cover", "fit") else "auto",
         length=str(body.get("length") or "").strip() or None,
-        model=body.get("model") or "claude-opus-5-5",
+        model=model,
+        effort=chosen["effort"],
         look=body.get("look") if body.get("look") in ("auto", "basic", *looks.names()) else "auto",
     )
     try:
         cfg = run.cmd_new(a)
     except Exception as e:
         raise HTTPException(400, f"영상을 읽지 못했어요: {e}")
-    cfg.update(stage="cut", rev=0)
+    cfg.update(stage="cut", rev=0, connection_selected=True)
     run.save(cfg)
     names = ", ".join(f.name for f in files)
     post(name, "user", situation, kind="start", data={"files": names, "cut": cfg["cut"], "layout": cfg["layout"], "length": cfg["length"], "preset": cfg.get("preset"), "frame": cfg.get("frame")})
     start(name, job_cut)
+    return state(name)
+
+
+@app.put("/api/projects/{name}/connection")
+def change_connection(name: str, body: dict):
+    chosen = connections.selection(body)
+    with LOCK:
+        cfg = cfg_of(name)
+        if name in JOBS:
+            raise HTTPException(409, "작업이 끝난 뒤 AI 연결을 바꿔 주세요.")
+        model = connections.model_value(chosen)
+        if cfg.get("model") != model or cfg.get("effort", "") != chosen["effort"]:
+            cfg["session"] = {}
+        cfg.update(model=model, effort=chosen["effort"], connection_selected=True)
+        run.save(cfg)
     return state(name)
 
 
@@ -283,6 +394,7 @@ def message(name: str, body: dict):
         raise HTTPException(400, "내용이 비었어요")
     if name in JOBS:
         raise HTTPException(409, "아직 작업 중이에요")
+    connections.require_ready(cfg)
     post(name, "user", text)
     if cfg.get("stage") == "cut":
         warn_manual(name)
@@ -302,12 +414,15 @@ def confirm(name: str):
     if stage == "cut":
         if not (run.WORK / name / "edit.fcproj").exists():
             raise HTTPException(400, "컷이 아직 없어요")
-        post(name, "user", "좋아요, 자막 넣어 주세요", kind="confirm")
-        if cfg.get("session", {}).get("subs") and (run.WORK / name / "subs.json").exists():
+        reusable = cfg.get("subs_current", bool(cfg.get("session", {}).get("subs")))
+        if reusable and (run.WORK / name / "subs.json").exists():
             # 컷을 다시 돌리지 않고 돌아왔다가 넘어가는 경우: 자막은 그대로
+            post(name, "user", "좋아요, 자막 넣어 주세요", kind="confirm")
             set_stage(name, "subs")
             post(name, "ai", "컷이 그대로라 자막도 그대로 뒀어요. 고칠 점을 말해 주세요.")
         else:
+            connections.require_ready(cfg)
+            post(name, "user", "좋아요, 자막 넣어 주세요", kind="confirm")
             start(name, job_subs)
     elif stage == "subs":
         post(name, "user", "좋아요, 영상으로 뽑아 주세요", kind="confirm")
@@ -399,8 +514,13 @@ async def put_fcproj(name: str, request: Request):
             if isinstance(f, dict) and Path(str(f.get("path", ""))).name in real:
                 f["path"] = real[Path(f["path"]).name]
     p = run.WORK / name / "edit.fcproj"
-    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    with LOCK:
+        if name in JOBS:
+            raise HTTPException(409, "작업 중에는 저장할 수 없어요")
+        p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     cfg["manual"] = True
+    if cfg.get("stage") == "done":
+        cfg["stage"] = "subs"
     run.save(cfg)
     post(name, "note", "편집 화면에서 고친 내용을 저장했어요. 영상 뽑기에 그대로 반영돼요.")
     return {"ok": True}
@@ -415,8 +535,12 @@ def media(name, fname, label):
 
 
 @app.get("/api/projects/{name}/preview")
-def preview_video(name: str):
-    return FileResponse(media(name, "preview.mp4", "미리보기"), media_type="video/mp4")
+def preview_video(name: str, v: str = ""):
+    try:
+        path = preview_cache.prepare(cfg_of(name), None if v.isdecimal() else v)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/projects/{name}/video")
@@ -432,7 +556,7 @@ def main():
     ap = argparse.ArgumentParser(prog="python -m sceneit_fc.app")
     ap.add_argument("--port", type=int, default=8000)
     a = ap.parse_args()
-    run.WORK.mkdir(exist_ok=True)
+    run.WORK.mkdir(parents=True, exist_ok=True)
     if not fc.available():
         print("주의: filmcraft-cli가 없어요. python scripts/get_filmcraft.py 로 먼저 받으세요")
     print(f"Sceneit FC: http://localhost:{a.port}")

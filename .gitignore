@@ -5,3 +5,4 @@ work/
 *.mp4
 *.mov
 *.MOV
+!sceneit_fc/assets/demo/wakppu.mp4
